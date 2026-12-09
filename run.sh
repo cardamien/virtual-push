@@ -1,0 +1,88 @@
+#!/bin/zsh
+# Start the virtual Push 3: pushbridge (the Push's MIDI ports, the UDP link for scripts and the browser face's
+# server), the face (a browser page, http://127.0.0.1:7477), and Live started from a clone of itself whose
+# Push helper is ours (fake USB display), so Live runs that helper as its own.
+# Stop with Ctrl-C: everything started here is stopped, Live is asked to quit.
+#
+# Requires: ./build.sh run once (bridge/pushbridge, midihide/midihide, usbfake/libusb-1.0.dylib). No Max needed.
+# Works with or without a real Push 3 attached.
+set -u
+HERE=${0:a:h}
+# Live: Live 13 Beta by default; VPUSH_LIVE_APP="/Applications/<other Live>.app" picks another (see docs/live-12.md).
+# Face: VPUSH_FACE=web (default: the browser page; a tab opens only when no page is connected) or none.
+# VPUSH_HELPER_DIR is accepted and ignored: the helper is built inside the Live clone.
+if [[ ${VPUSH_FACE:-web} == max || ${VPUSH_FACE:-web} == both ]]; then
+  echo "VPUSH_FACE=${VPUSH_FACE}: the Max face was retired on 2026-12-08 (in git history). Use web or none." >&2; exit 1
+fi
+LIVE_APP=${VPUSH_LIVE_APP:-"/Applications/Ableton Live 13 Beta.app"}
+RUN=${USBFAKE_DIR:-${TMPDIR:-/tmp}/virtual-push}
+# The Live copy is an APFS clone (no extra disk space) in $TMPDIR.
+COPY_DIR=${VPUSH_LIVE_COPY_DIR:-${TMPDIR:-/tmp}/virtual-push-live}
+LIVE_COPY="$COPY_DIR/${LIVE_APP:t}"
+for f in bridge/pushbridge midihide/midihide usbfake/libusb-1.0.dylib; do
+  [[ -f $HERE/$f ]] || { echo "$f is missing: run ./build.sh first." >&2; exit 1; }
+done
+mkdir -p -m 700 "$RUN"
+if [[ -L $RUN || ! -O $RUN ]]; then echo "$RUN is a link or belongs to another user; set USBFAKE_DIR to a folder of your own." >&2; exit 1; fi
+export USBFAKE_DIR=$RUN   # inherited by the helper Live starts
+
+# checked before the trap is set: the trap asks Live to quit, and that must never reach a Live we did not start
+if pgrep -x Live >/dev/null; then echo "Live is already running; quit it first." >&2; exit 1; fi
+
+cleanup() {
+  [[ -n ${FP:-} ]] && kill $FP 2>/dev/null
+  osascript -e 'with timeout of 20 seconds' -e "tell application \"${LIVE_APP:t:r}\" to quit" -e 'end timeout' >/dev/null 2>&1
+  "$HERE/midihide/midihide" model-restore >/dev/null     # give a real Push its model property back
+  echo "virtual push stopped (logs in $RUN)"
+}
+trap cleanup EXIT INT TERM
+
+# a rig stopped from outside kills Live uncleanly; the next start would block on a "recover your work?" dialog
+LIVE_VER=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$LIVE_APP/Contents/Info.plist")
+PREFS="$HOME/Library/Preferences/Ableton/Live ${LIVE_VER%% *}"
+if [[ -d $PREFS ]]; then
+  ASIDE="$PREFS/vpush-recovery-$(date +%Y%m%d-%H%M%S)"; moved=0
+  for f in CrashDetection.cfg CrashRecoveryInfo.cfg Undo Undo.lock; do
+    if [[ -e $PREFS/$f ]]; then mkdir -p "$ASIDE"; mv "$PREFS/$f" "$ASIDE/" && moved=1; fi
+  done
+  (( moved )) && echo "moved Live's crash markers to $ASIDE; move the four items back into $PREFS to get Live's recovery prompt again."
+fi
+
+# (re)make the Live copy when it is missing or Live was updated
+ver() { /usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$1/Contents/Info.plist" 2>/dev/null }
+if [[ ! -d $LIVE_COPY || $(ver "$LIVE_APP") != $(ver "$LIVE_COPY") ]]; then
+  echo "cloning Live into $COPY_DIR..."
+  rm -rf "$LIVE_COPY"; mkdir -p "$COPY_DIR"; touch "$COPY_DIR/.metadata_never_index"
+  cp -cR "$LIVE_APP" "$COPY_DIR/" || { echo "clone failed" >&2; exit 1; }
+fi
+# put our fake helper in the clone: Live's own helper with usbfake's libusb, signed ad hoc. The stamp in the clone
+# records Live's version string and the library's checksum (a helper from an older Live does not start with a
+# newer one; the helper's own CFBundleVersion is "1" in every build), so a rebuilt usbfake is picked up.
+HELPER="$LIVE_COPY/Contents/Helpers/Push3.app"
+STAMP="$LIVE_COPY/.vpush-helper"
+WANT="$LIVE_VER $(shasum "$HERE/usbfake/libusb-1.0.dylib" | cut -d' ' -f1)"
+if [[ "$(cat "$STAMP" 2>/dev/null)" != "$WANT" ]]; then
+  echo "building the fake helper in the clone from $LIVE_VER..."
+  rm -rf "$HELPER"
+  cp -cR "$LIVE_APP/Contents/Helpers/Push3.app" "$LIVE_COPY/Contents/Helpers/" || { echo "helper copy failed" >&2; exit 1; }
+  cp "$HERE/usbfake/libusb-1.0.dylib" "$HELPER/Contents/Frameworks/libusb-1.0.dylib"
+  codesign --force --deep -s - "$HELPER" >/dev/null 2>&1 || { echo "codesign failed" >&2; exit 1; }
+  echo "$WANT" > "$STAMP"
+fi
+
+# a real Push 3 that is attached would win the helper's port search (it keys on the MIDI model property):
+# give its ports another model for the session; names stay, so Live still detects the device
+"$HERE/midihide/midihide" model >/dev/null
+"$HERE/bridge/pushbridge" "$RUN/pushbridge.log" & FP=$!
+# face: web (browser page served by pushbridge) or none. An old tab reconnects within about 1.3 s, so open a tab
+# only when no page has connected after 2 s (the bridge starts a fresh log, so every line is from this run).
+FACE=${VPUSH_FACE:-web}
+if [[ $FACE == web ]]; then
+  sleep 2
+  if grep -q "web face connected" "$RUN/pushbridge.log" 2>/dev/null; then echo "face tab reused (a page reconnected)"
+  else echo "face tab opened"; open "http://127.0.0.1:7477/"; fi
+fi
+
+"$LIVE_COPY/Contents/MacOS/Live" > "$RUN/live_stdout.txt" 2>&1 & LP=$!
+echo "virtual push running: Live pid $LP (it starts the helper itself); face: $FACE (web: http://127.0.0.1:7477). Ctrl-C to stop."
+wait $LP

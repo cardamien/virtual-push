@@ -1,0 +1,4 @@
+/bridge/pushbridge
+/midihide/midihide
+/usbfake/libusb-1.0.dylib
+.DS_Store

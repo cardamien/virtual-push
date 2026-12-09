@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtual Push 3</title>
+<style>
+  :root { --bg: #0d0d0e; --fg: #d9d6cf; --mute: #8a877f; --ok: #5ad28f; --wait: #e0a050; color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.3 -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif; overflow: hidden; }
+  #bar { display: flex; gap: 18px; align-items: center; padding: 6px 14px; color: var(--mute); user-select: none; }
+  #bar b { color: var(--fg); font-weight: 600; }
+  #status.ok::before, #status.wait::before { content: '●'; margin-right: 6px; }
+  #status.ok::before { color: var(--ok); } #status.wait::before { color: var(--wait); }
+  #bar label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  #face { display: block; margin: 0 auto; touch-action: none; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <b>Virtual Push 3</b>
+  <span id="status" class="wait">connecting to pushbridge...</span>
+  <label title="Pads on their own channels (MPE lower zone), with slide and per-pad bend. Turn on only if MPE is on in the Push Setup."><input type="checkbox" id="mpe"> MPE pads</label>
+  <span>Arrow keys while a pad is held: pressure. Shift-click Shift: latch.</span>
+</div>
+<canvas id="face" aria-label="Virtual Push 3 face"></canvas>
+<script src="/icons.js"></script>
+<script src="/layout.js"></script>
+<script src="/palette.js"></script>
+<script src="/draw.js"></script>
+<script src="/face.js"></script>
+</body>
+</html>
