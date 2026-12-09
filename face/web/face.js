@@ -25,12 +25,14 @@
   function connect() {
     ws = new WebSocket(`ws://${location.hostname || '127.0.0.1'}:7478`);
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { wsOpen = true; ws.send(JSON.stringify({ resend: 1 })); redraw(); };
+    // a (re)started bridge resends every light it knows: forget the old run's lights first
+    ws.onopen = () => { wsOpen = true; state.leds.clear(); state.stripLeds = null; ws.send(JSON.stringify({ resend: 1 })); redraw(); };
     ws.onclose = () => { wsOpen = false; redraw(); setTimeout(connect, 1000); };
     ws.onmessage = ev => {
       if (typeof ev.data !== 'string') { screenFrame(ev.data); return; }
-      const m = JSON.parse(ev.data);
-      if (m.in) midiIn(m.in.slice(1));
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }      // a malformed message is ignored
+      if (!m || typeof m !== 'object') return;
+      if (Array.isArray(m.in)) { if (m.in.length >= 2) midiIn(m.in.slice(1)); }
       else if (m.bpm !== undefined) state.bpm = m.bpm || 120;
       else if (m.transport) { if (m.transport === 'start' || m.transport === 'continue') state.clockStart = now(); }
     };
@@ -77,9 +79,11 @@
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
     scale = cv.width / L.W;
     imgCache.map.clear(); imgCache.sc = Math.max(0.25, Math.round(scale * 4) / 4);
-    redraw();
+    cvRect = null; redraw();
   }
-  const toFrame = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * L.W, (e.clientY - r.top) / r.height * L.H]; };
+  // the canvas rectangle, read once per layout change (fit, status text) instead of on every pointer move
+  let cvRect = null;
+  const toFrame = e => { const r = cvRect ??= cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * L.W, (e.clientY - r.top) / r.height * L.H]; };
 
   // --- the screen: frames from the bridge, BGR565 -> RGBA in a 960x160 canvas, drawn scaled into the slot
   const scr = document.createElement('canvas'); scr.width = 960; scr.height = 160;
@@ -114,8 +118,9 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     try { drawFace(g, L, state, palette, now(), { scale, screen: drawScreen, cache: imgCache }); } catch (e) { console.error(e); }
     stats.paints++; stats.paintMs += performance.now() - t0; lastPaint = now();
-    if (animating()) setTimeout(redraw, 33);
+    if (animating() && !animTimer) animTimer = setTimeout(() => { animTimer = null; redraw(); }, 33);
   }
+  let animTimer = null;                                    // one pending animation tick at most
   function animating() {
     const t = now();
     for (const l of state.leds.values()) if (l.ch !== 0 && l.idx !== 0) return true;
@@ -126,19 +131,24 @@
   }
 
   // --- what Live sends: LEDs, palette, brightness, strip
+  const PUSH_SYSEX = [0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01];
+  const unit = v => Math.min(1, Math.max(0, v));
   function midiIn(b) {
+    if (!b.length) return;
     const s = b[0] & 0xF0, ch = b[0] & 0x0F;
     if (b[0] === 0xF0) {
-      if (b[6] === 0x03 && b.length >= 16) { const i = b[7]; palette[i] = [b[8] | (b[9] << 7), b[10] | (b[11] << 7), b[12] | (b[13] << 7), b[14] | (b[15] << 7)]; imgCache.map.clear(); }
+      if (b.length < 8 || PUSH_SYSEX.some((v, k) => b[k] !== v)) return;              // only the Push's own sysex
+      if (b[6] === 0x03 && b.length >= 16 && b[7] >= 0 && b[7] <= 127) { const i = b[7]; palette[i] = [b[8] | (b[9] << 7), b[10] | (b[11] << 7), b[12] | (b[13] << 7), b[14] | (b[15] << 7)]; imgCache.map.clear(); }
       if (b[6] === 0x3B && b.length >= 16) {               // one LED in any RGB: 3B <0x00 note | 0x10 cc> <number> <r g b, 7L7M each>
         const rgb = [b[9] | (b[10] << 7), b[11] | (b[12] << 7), b[13] | (b[14] << 7)];
         state.leds.set(`${b[7] & 0x10 ? 'cc' : 'note'}${b[8]}`, { idx: 1, ch: 0, t0: now(), rgb });
       }
       if (b[6] === 0x19 && b.length >= 24) state.stripLeds = Array.from({ length: 31 }, (_, i) => (b[7 + (i >> 1)] >> (i & 1 ? 3 : 0)) & 7);
-      if (b[6] === 0x06 && b.length >= 9) state.ledBright = b[7] / 127;
-      if (b[6] === 0x08 && b.length >= 10) state.dispBright = (b[7] | (b[8] << 7)) / 255;
+      if (b[6] === 0x06 && b.length >= 9) state.ledBright = unit(b[7] / 127);
+      if (b[6] === 0x08 && b.length >= 10) state.dispBright = unit((b[7] | (b[8] << 7)) / 255);
       redraw(); return;
     }
+    if (b.length < 3) return;
     if (s === 0x90 || s === 0x80) state.leds.set(`note${b[1]}`, { idx: s === 0x80 ? 0 : b[2], ch, t0: now() });
     else if (s === 0xB0) state.leds.set(`cc${b[1]}`, { idx: b[2], ch, t0: now() });
     redraw();
@@ -160,7 +170,7 @@
   function press(c, sub) {
     switch (c.kind) {
       case 'pad': { const vel = Math.round(1 + 126 * (1 - sub.v)), chn = padChannel(c.midi.note);
-        noteOn(c.midi.note, vel, chn); state.padPress[c.id] = { p: 0, y: 1 - sub.v, bend: 0, ch: chn, slideV: -1, bendV: 0 };
+        noteOn(c.midi.note, vel, chn); state.padPress[c.id] = { p: 0, y: 1 - sub.v, bend: 0, ch: chn, slideV: -1, bendV: 0, mpe };
         log(`pad ${c.midi.note} vel ${vel} ch ${chn + 1}`); break; }
       case 'dpad': { if (sub === 'center') noteOn(c.midi.touch, 127); cc(c.midi[sub], 127); log(`dpad ${sub} pressed`); break; }
       case 'disp': case 'scene': case 'btn': cc(c.midi.cc, 127); log(`${c.id} pressed`); break;
@@ -168,20 +178,28 @@
   }
   function release(c, sub) {
     switch (c.kind) {
-      case 'pad': { const P = state.padPress[c.id]; noteOff(c.midi.note, P?.ch ?? 0); if (mpe && P?.bendV) bend(8192, P.ch); delete state.padPress[c.id]; log(`pad ${c.midi.note} off`); break; }
+      case 'pad': { const P = state.padPress[c.id]; noteOff(c.midi.note, P?.ch ?? 0); if (P?.mpe && P.bendV) bend(8192, P.ch); delete state.padPress[c.id]; log(`pad ${c.midi.note} off`); break; }
       case 'dpad': { cc(c.midi[sub], 0); if (sub === 'center') noteOn(c.midi.touch, 0); log(`dpad ${sub} released`); break; }
       case 'disp': case 'scene': case 'btn': cc(c.midi.cc, 0); log(`${c.id} released`); break;
     }
   }
+  // an angle change taken the short way round (-PI..PI)
+  function wrapAngle(d) { if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; return d; }
+  // grow the last turn's arc while turns in the same direction keep coming within 500 ms, else start a new one
+  function growArc(o, dir, deg, t) {
+    if (o.arc && o.arc.dir === dir && t - o.arc.t < 500) o.arc.deg += deg; else o.arc = { dir, deg, t };
+    o.arc.t = t;
+  }
   function turn(c, steps) {
+    if (!steps) return;                                   // 0 would send 128, not a valid data byte
     const v = steps > 0 ? Math.min(63, steps) : 128 + Math.max(-64, steps);   // relative: 1..63 right, 127.. left
     cc(c.midi.cc, v);
     const dir = Math.sign(steps), t = now();
     if (c.kind === 'jog') { const J = state.jog; J.angle += steps * DETENT;
-      if (J.arc && J.arc.dir === dir && t - J.arc.t < 500) J.arc.deg += Math.abs(steps) * 15; else J.arc = { dir, deg: Math.abs(steps) * 15, t }; J.arc.t = t;
+      growArc(J, dir, Math.abs(steps) * 15, t);
       log(`jog ${state.pressed.has('jog:press') ? 'press+turn ' : ''}${steps > 0 ? '+' : ''}${steps}`);
     } else { const E = state.enc[c.id] ??= { angle: 0, arc: null }; E.angle += steps * Math.PI / 8;
-      if (E.arc && E.arc.dir === dir && t - E.arc.t < 500) E.arc.deg += Math.abs(steps) * 22.5; else E.arc = { dir, deg: Math.abs(steps) * 22.5, t }; E.arc.t = t;
+      growArc(E, dir, Math.abs(steps) * 22.5, t);
       log(`${c.id} ${state.pressed.has(`${c.id}:press`) ? 'press+turn ' : ''}${steps > 0 ? '+' : ''}${steps}`);
     }
   }
@@ -207,6 +225,7 @@
     else if (c.id === 'shift' && (e.shiftKey || state.latched.has('shift'))) {      // Shift-click on Shift latches it
       if (state.latched.has('shift')) { state.latched.delete('shift'); state.pressed.delete('shift'); cc(49, 0); log('shift unlatched'); }
       else { state.latched.add('shift'); state.pressed.add('shift'); cc(49, 127); log('shift latched'); }
+      try { cv.releasePointerCapture(e.pointerId); } catch (err) { /* not captured */ }
       held = null;
     } else { state.pressed.add(c.kind === 'dpad' ? `dpad:${h.sub}` : c.id); press(c, c.kind === 'pad' ? h : h.sub); }
     redraw();
@@ -216,11 +235,11 @@
     if (e.pointerId !== heldPointer) return;
     const [fx, fy] = toFrame(e), c = held;
     if (c.kind === 'jog' && (heldSub === 'turn' || heldSub === 'press')) {
-      const a = Math.atan2(fy - (c.y + c.h / 2), fx - (c.x + c.w / 2)); let d = a - jogLast; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; jogLast = a; jogAcc += d * accel(d / DETENT);
+      const a = Math.atan2(fy - (c.y + c.h / 2), fx - (c.x + c.w / 2)); const d = wrapAngle(a - jogLast); jogLast = a; jogAcc += d * accel(d / DETENT);
       const st = Math.trunc(jogAcc / DETENT); if (st) { jogAcc -= st * DETENT; turn(c, st); }
     } else if (c.kind === 'enc') {
       const ecx = c.x + c.w / 2, ecy = c.y + c.h / 2;
-      if (encAround ?? Math.hypot(fx - ecx, fy - ecy) > c.w * 0.3) { const a = Math.atan2(fy - ecy, fx - ecx); let d = a - encLast; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; encLast = a; encAng += d * accel(d / (Math.PI / 8));
+      if (encAround ?? Math.hypot(fx - ecx, fy - ecy) > c.w * 0.3) { const a = Math.atan2(fy - ecy, fx - ecx); const d = wrapAngle(a - encLast); encLast = a; encAng += d * accel(d / (Math.PI / 8));
         const st = Math.trunc(encAng / (Math.PI / 8)); if (st) { encAng -= st * Math.PI / 8; turn(c, st); } }
       else { { const dy = encStartY - fy; encAccY += dy * accel(dy / ENC_DETENT); } const st = Math.trunc(encAccY / ENC_DETENT); if (st) { encAccY -= st * ENC_DETENT; turn(c, st); } }
       encStartY = fy;
@@ -238,16 +257,17 @@
     else if (c.id === 'shift' && state.latched.has('shift')) { /* stays latched */ }
     else { state.pressed.delete(c.kind === 'dpad' ? `dpad:${heldSub}` : c.id); release(c, heldSub); }
     held = null; heldPointer = null;
-    idle(e); redraw();
+    if (e.blur) idleOut(); else idle(e);
+    redraw();
   }
   function stripTo(c, fy) { state.strip = Math.min(1, Math.max(0, 1 - (fy - c.y) / c.h)); bend(Math.round(state.strip * 16383)); }
   function padMove(c, fx, fy) {
     const P = state.padPress[c.id]; if (!P) return;
     P.y = Math.min(1, Math.max(0, 1 - (fy - c.y) / c.h));
     // slide and per-pad bend exist only in MPE: without it channel 1 is the Push's control channel (CC 74 is encoder 4, bend is the strip)
-    const sv = Math.round(P.y * 127); if (sv !== P.slideV) { P.slideV = sv; if (mpe) cc(74, sv, P.ch); }
+    const sv = Math.round(P.y * 127); if (sv !== P.slideV) { P.slideV = sv; if (P.mpe) cc(74, sv, P.ch); }
     let b = (fx - (c.x + c.w / 2)) / 153.3; if (Math.abs(b) < 0.15) b = 0; P.bend = b;          // one semitone per pad step for now
-    const bv = Math.round(8192 + Math.max(-1, Math.min(1, b / BEND_RANGE)) * 8191); if (bv !== P.bendV) { P.bendV = bv; if (mpe) bend(bv, P.ch); }
+    const bv = Math.round(8192 + Math.max(-1, Math.min(1, b / BEND_RANGE)) * 8191); if (bv !== P.bendV) { P.bendV = bv; if (P.mpe) bend(bv, P.ch); }
     if (now() - padLogT > 150) { padLogT = now(); log(`pad ${c.midi.note} slide ${sv}${b ? ' bend ' + (b > 0 ? '+' : '') + b.toFixed(2) + ' st' : ''} pressure ${Math.round(P.p * 127)}`); }
   }
   // pressure (MPE Z): arrow keys while a pad is held (keys auto-repeat)
@@ -259,7 +279,7 @@
   });
   // touch by dwell: the pointer resting over an encoder or the jog wheel for 150 ms
   let hoverId = null, dwell = null;
-  const byId = id => L.controls.find(o => o.id === id);
+  const byId = id => L.byId[id];
   function idle(e) {
     if (held) return; const h = hitTest(L, ...toFrame(e));
     const id = h && (h.control.kind === 'enc' || h.control.kind === 'jog') ? h.control.id : null;
@@ -274,6 +294,8 @@
   cv.addEventListener('pointerup', pointerUp);
   cv.addEventListener('pointercancel', pointerUp);
   cv.addEventListener('pointerleave', idleOut);
+  // the window losing focus (Cmd-Tab mid-drag) never sends pointerup: release what is held so nothing sticks
+  window.addEventListener('blur', () => { if (held) pointerUp({ pointerId: heldPointer, blur: true }); else idleOut(); });
   cv.addEventListener('wheel', e => {
     const h = hitTest(L, ...toFrame(e)); if (!h) return;
     if (h.control.kind === 'jog') { e.preventDefault(); turn(h.control, Math.sign(e.deltaY || e.deltaX) * Math.round(accel(1))); }
@@ -287,13 +309,16 @@
   mpeBox.checked = !!mpe;
   mpeBox.addEventListener('change', () => { mpe = mpeBox.checked ? 1 : 0; log(`mpe ${mpe ? 'on' : 'off'}`); redraw(); });
   setInterval(() => {
-    const dt = (now() - stats.t0) / 1000;
+    const dt = Math.max(0.001, (now() - stats.t0) / 1000);
     status.textContent = `${wsOpen ? 'connected' : 'connecting to pushbridge...'}  ·  screen ${(stats.frames / dt).toFixed(0)} fps  ·  paints ${(stats.paints / dt).toFixed(0)}/s, ${(stats.paintMs / Math.max(1, stats.paints)).toFixed(1)} ms`;
-    status.className = wsOpen ? 'ok' : 'wait';
-    // every 10 s the page tells the bridge its rates (logged there): what a measurement needs when the page is not watched
-    if (wsOpen && ++statTicks % 5 === 0) ws.send(JSON.stringify({ stats: { fps: +(totals.frames / 10).toFixed(1), paints: +(totals.paints / 10).toFixed(1), paintMs: +(totals.paintMs / Math.max(1, totals.paints)).toFixed(2), visible: document.visibilityState } }));
-    if (statTicks % 5 === 0) { totals.frames = 0; totals.paints = 0; totals.paintMs = 0; }
+    status.className = wsOpen ? 'ok' : 'wait'; cvRect = null;            // the bar's text may have moved the canvas
+    // every 10 s (5 ticks of 2 s, all counted) the page tells the bridge its rates (logged there): what a measurement
+    // needs when the page is not watched
     totals.frames += stats.frames; totals.paints += stats.paints; totals.paintMs += stats.paintMs;
+    if (++statTicks % 5 === 0) {
+      if (wsOpen) ws.send(JSON.stringify({ stats: { fps: +(totals.frames / 10).toFixed(1), paints: +(totals.paints / 10).toFixed(1), paintMs: +(totals.paintMs / Math.max(1, totals.paints)).toFixed(2), visible: document.visibilityState } }));
+      totals.frames = 0; totals.paints = 0; totals.paintMs = 0;
+    }
     stats.frames = 0; stats.paints = 0; stats.paintMs = 0; stats.t0 = now();
   }, 2000);
   let statTicks = 0; const totals = { frames: 0, paints: 0, paintMs: 0 };

@@ -101,8 +101,10 @@ const LAYOUT = (() => {
     if (o.midi.cc !== undefined) byMidi[`cc${o.midi.cc}`] = o;
     if (o.midi.note !== undefined) byMidi[`note${o.midi.note}`] = o;
   }
-  if (true) { for (const k of ['up', 'down', 'left', 'right', 'center']) byMidi[`cc${c.find(o => o.id === 'dpad').midi[k]}`] = c.find(o => o.id === 'dpad'); }
+  const dpad = c.find(o => o.id === 'dpad');
+  for (const k of ['up', 'down', 'left', 'right', 'center']) byMidi[`cc${dpad.midi[k]}`] = dpad;
   const console_ = { x: 1652, y: 62, w: 306, h: 110 };
-  return { W, H, controls: c, screen, plates, byMidi, console: console_ };
+  const byId = Object.fromEntries(c.map(o => [o.id, o]));
+  return { W, H, controls: c, screen, plates, byMidi, byId, console: console_ };
 })();
 if (typeof exports !== 'undefined') exports.LAYOUT = LAYOUT;

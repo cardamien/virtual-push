@@ -64,7 +64,7 @@ The rig supplies both and keeps the real helper:
 |---|---|
 | UDP 7475, in | OSC `/midi <bytes>` sends from the Live Port; `/midi2 <bytes>` sends from the User Port; `/resend` replays the last state of every light on 7476. Arguments are OSC integers, one per MIDI byte. |
 | UDP 7476, out | OSC `/in <port> <bytes>` for each message the helper sends (port 0 Live, 1 User, 2 External); `/bpm <float>` once a second while MIDI clock runs; `/transport start`, `continue` or `stop`. |
-| `$TMPDIR/virtual-push/frame.bin` | The current screen: 960 x 160 pixels, 16 bits each, BGR565 little-endian (blue in the high five bits), 307,200 bytes, no header. Written only when the pixels change, by writing `frame.tmp` and renaming it, so a reader never sees half a frame. |
+| `$TMPDIR/virtual-push/frame.bin` | The current screen: 960 x 160 pixels, 16 bits each, BGR565 little-endian (blue in the high five bits), 307,200 bytes, no header. Written only when the pixels change, by writing `frame.<pid>.tmp` and renaming it, so a reader never sees half a frame. |
 | `$TMPDIR/virtual-push/usbfake.log` | One line per USB command and a frame counter every 500 frames. |
 | `$TMPDIR/virtual-push/pushbridge.log` | The bridge's log, including every MIDI message in both directions. |
 
@@ -113,7 +113,7 @@ The UDP port has no authentication: any program on your Mac can send MIDI as the
 
 ## Stopping
 
-Press Ctrl-C in the terminal that runs `./run.sh`. The script stops the bridge, asks Live to quit, restores a real Push's MIDI model property and prints where the logs are. If Live asks "This action will stop audio. Proceed?", the quit waits for that dialog. If the `run.sh` job is killed from outside, Live is killed too. If a real Push 3 was attached, run `midihide/midihide model-restore` to give its ports their model property back.
+Press Ctrl-C in the terminal that runs `./run.sh`. The script stops the bridge, asks Live to quit, restores a real Push's MIDI model property and prints where the logs are. If Live asks "This action will stop audio. Proceed?", the quit waits for that dialog. If the set changed, Live asks whether to save it; `run.sh` exits after 20 seconds and Live keeps running until you answer. If the `run.sh` job is killed from outside, Live is killed too. If a real Push 3 was attached, run `midihide/midihide model-restore` to give its ports their model property back.
 
 ## What it changes on your Mac
 

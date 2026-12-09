@@ -6,7 +6,7 @@
 // Sink: the latest decoded frame, 960x160 pixels, 16-bit BGR565
 // little-endian, line stride 1920 bytes, is written to $USBFAKE_DIR/frame.bin
 // only when its pixels differ from the last one written (the first frame is always written;
-// written to frame.tmp then renamed, so readers never see a torn frame);
+// written to frame.<pid>.tmp then renamed, so readers never see a torn frame);
 // $USBFAKE_DIR/usbfake.log gets one line per command and a frame count.
 //
 // Build: clang -arch arm64 -arch x86_64 -dynamiclib -O2 -o libusb-1.0.dylib \
@@ -18,14 +18,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
-#include <arpa/inet.h>
 #include <errno.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#include <signal.h>
 
 typedef struct libusb_context libusb_context;
 typedef struct libusb_device libusb_device;
@@ -47,7 +44,8 @@ struct libusb_transfer {
     struct libusb_iso_packet_descriptor iso_packet_desc[0];
 };
 struct timeval;
-enum { LIBUSB_SUCCESS = 0, LIBUSB_ERROR_TIMEOUT = -7, LIBUSB_ERROR_NO_DEVICE = -4 };
+enum { LIBUSB_SUCCESS = 0, LIBUSB_ERROR_INVALID_PARAM = -2, LIBUSB_ERROR_NO_DEVICE = -4, LIBUSB_ERROR_TIMEOUT = -7,
+       LIBUSB_ERROR_NO_MEM = -11 };
 enum { TRANSFER_COMPLETED = 0, TRANSFER_TIMED_OUT = 2, TRANSFER_CANCELLED = 3 };
 
 #define FRAME_BYTES 327680
@@ -55,7 +53,8 @@ enum { TRANSFER_COMPLETED = 0, TRANSFER_TIMED_OUT = 2, TRANSFER_CANCELLED = 3 };
 #define LINE_PIXELS 960
 #define LINES 160
 
-static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;          // log, reply queue, pending completions
+static pthread_mutex_t frame_mu = PTHREAD_MUTEX_INITIALIZER;    // frame state; taken before mu, never inside it
 static FILE *lg;
 static char dir[1024];
 static int fake_device, fake_handle;              // addresses used as opaque pointers
@@ -74,8 +73,10 @@ static void tl(const char *fmt, ...) {
 }
 
 __attribute__((constructor)) static void setup(void) {
-    const char *d = getenv("USBFAKE_DIR"); if (!d) d = getenv("TMPDIR"); if (!d) d = "/tmp";
-    strlcpy(dir, d, sizeof dir);
+    // unset USBFAKE_DIR: $TMPDIR/virtual-push, the same folder pushbridge and run.sh use
+    const char *d = getenv("USBFAKE_DIR");
+    if (d) strlcpy(dir, d, sizeof dir);
+    else { const char *t = getenv("TMPDIR"); snprintf(dir, sizeof dir, "%s/virtual-push", t ? t : "/tmp"); mkdir(dir, 0700); }
     char p[1100]; snprintf(p, sizeof p, "%s/usbfake.log", dir); lg = fopen(p, "a");
     tl("usbfake loaded pid=%d", getpid());
 }
@@ -98,45 +99,68 @@ static const struct fw fw_tail[] = {
 };
 
 // reply queue (the helper writes one command, then reads one reply)
-static unsigned char replies[16][40]; static int rhead, rtail;
+static unsigned char replies[16][40]; static unsigned rhead, rtail;
 static void push_reply(const unsigned char *r) {
-    pthread_mutex_lock(&mu); memcpy(replies[rtail % 16], r, 40); rtail++; pthread_mutex_unlock(&mu);
+    pthread_mutex_lock(&mu);
+    int full = rtail - rhead >= 16; if (!full) { memcpy(replies[rtail % 16], r, 40); rtail++; }
+    pthread_mutex_unlock(&mu);
+    if (full) tl("reply queue full (16), reply dropped");
 }
 static int pop_reply(unsigned char *out) {
     pthread_mutex_lock(&mu);
-    int ok = rhead < rtail; if (ok) { memcpy(out, replies[rhead % 16], 40); rhead++; }
+    int ok = rhead != rtail; if (ok) { memcpy(out, replies[rhead % 16], 40); rhead++; }
     pthread_mutex_unlock(&mu); return ok;
 }
 
 // --- frame sink --------------------------------------------------------------
 static const unsigned char key[4] = {0xe7, 0xf3, 0xe7, 0xff};
-static void sink_frame(const unsigned char *buf) {
-    static unsigned char out[LINES * LINE_PIXELS * 2];
-    for (int y = 0; y < LINES; y++) {
-        const unsigned char *src = buf + y * LINE_BYTES;
-        unsigned char *dst = out + y * LINE_PIXELS * 2;
-        int off = y * LINE_BYTES;
-        for (int i = 0; i < LINE_PIXELS * 2; i++) dst[i] = src[i] ^ key[(off + i) & 3];
-    }
-    static unsigned char last[sizeof out]; static int have_last;
-    if (!have_last || memcmp(out, last, sizeof out)) {
+static int expect_frame;
+// last_raw: the pixel bytes of the last frame written, still XOR-encoded (each line's 128 padding bytes left out).
+// Equal encoded pixels decode to equal pixels, so an unchanged frame is found without decoding it.
+static unsigned char out[LINES * LINE_PIXELS * 2], last_raw[LINES * LINE_PIXELS * 2];
+static int have_last;
+// decodes and writes one frame; caller holds frame_mu. Returns 0, or the errno when frame.bin could not be written.
+static int sink_frame_locked(const unsigned char *buf) {
+    int same = have_last;
+    for (int y = 0; y < LINES && same; y++)
+        same = !memcmp(buf + y * LINE_BYTES, last_raw + y * LINE_PIXELS * 2, LINE_PIXELS * 2);
+    if (!same) {
+        // the key repeats every 4 bytes and each line starts at a multiple of 4: XOR 8 bytes at a time
+        const uint64_t k8 = (uint64_t)key[0] | (uint64_t)key[1] << 8 | (uint64_t)key[2] << 16 | (uint64_t)key[3] << 24;
+        const uint64_t k = k8 | k8 << 32;
+        for (int y = 0; y < LINES; y++) {
+            const unsigned char *src = buf + y * LINE_BYTES;
+            unsigned char *dst = out + y * LINE_PIXELS * 2;
+            for (int i = 0; i < LINE_PIXELS * 2; i += 8) { uint64_t v; memcpy(&v, src + i, 8); v ^= k; memcpy(dst + i, &v, 8); }
+        }
         char tmp[1100], fin[1100];
-        snprintf(tmp, sizeof tmp, "%s/frame.tmp", dir); snprintf(fin, sizeof fin, "%s/frame.bin", dir);
-        FILE *f = fopen(tmp, "wb"); if (!f) return;
-        fwrite(out, 1, sizeof out, f); fclose(f); rename(tmp, fin);
-        memcpy(last, out, sizeof out); have_last = 1;
+        snprintf(tmp, sizeof tmp, "%s/frame.%d.tmp", dir, getpid()); snprintf(fin, sizeof fin, "%s/frame.bin", dir);
+        FILE *f = fopen(tmp, "wb"); if (!f) return errno ? errno : EIO;
+        size_t w = fwrite(out, 1, sizeof out, f);
+        int bad = fclose(f) != 0 || w != sizeof out || rename(tmp, fin) != 0;
+        if (bad) { int e = errno ? errno : EIO; unlink(tmp); return e; }
+        for (int y = 0; y < LINES; y++) memcpy(last_raw + y * LINE_PIXELS * 2, buf + y * LINE_BYTES, LINE_PIXELS * 2);
+        have_last = 1;
     }
-    frames++;
-    if (frames == 1 || frames % 500 == 0) tl("frames=%lu", frames);
+    return 0;
+}
+static void sink_frame(const unsigned char *buf) {
+    pthread_mutex_lock(&frame_mu);
+    int err = sink_frame_locked(buf); unsigned long n = ++frames;
+    pthread_mutex_unlock(&frame_mu);
+    if (err) tl("frame.bin write failed: %s", strerror(err));
+    if (n == 1 || n % 500 == 0) tl("frames=%lu", n);
     usleep(20000);   // a real Push takes ~20 ms per frame over USB; keep the helper's pace
-
 }
 
 // --- OUT handling ---------------------------------------------------------------
-static int expect_frame;
 static void handle_out(const unsigned char *d, int len) {
-    if (len == 16 && d[0] == 0xff && d[1] == 0xcc && d[2] == 0xaa && d[3] == 0x88) { expect_frame = 1; return; }
-    if (len == FRAME_BYTES && expect_frame) { expect_frame = 0; sink_frame(d); return; }
+    if (len == 16 && d[0] == 0xff && d[1] == 0xcc && d[2] == 0xaa && d[3] == 0x88) {
+        pthread_mutex_lock(&frame_mu); expect_frame = 1; pthread_mutex_unlock(&frame_mu); return; }
+    if (len == FRAME_BYTES) {
+        pthread_mutex_lock(&frame_mu); int ex = expect_frame; expect_frame = 0; pthread_mutex_unlock(&frame_mu);
+        if (ex) { sink_frame(d); return; }
+    }
     if (len == 16 && d[0] == 0xf8 && d[1] == 0xf8 && d[2] == 0x13 && d[3] == 0x13) {
         unsigned char cmd = d[4], sub = d[8];
         tl("command %02x sub %02x", cmd, sub);
@@ -158,10 +182,12 @@ static void handle_out(const unsigned char *d, int len) {
 int libusb_init(libusb_context **c) { if (c) *c = (libusb_context *)&fake_device; tl("init"); return 0; }
 void libusb_exit(libusb_context *c) { (void)c; tl("exit"); }
 int libusb_set_option(libusb_context *c, int o, ...) { (void)c; (void)o; return 0; }
-const char *libusb_error_name(int e) { static char b[32]; snprintf(b, sizeof b, "FAKE_ERR_%d", e); return b; }
+const char *libusb_error_name(int e) { static _Thread_local char b[32]; snprintf(b, sizeof b, "FAKE_ERR_%d", e); return b; }
 const char *libusb_strerror(int e) { return libusb_error_name(e); }
 long libusb_get_device_list(libusb_context *c, libusb_device ***l) {
-    (void)c; libusb_device **a = calloc(2, sizeof *a); a[0] = (libusb_device *)&fake_device; *l = a; return 1;
+    (void)c; if (!l) return LIBUSB_ERROR_INVALID_PARAM;
+    libusb_device **a = calloc(2, sizeof *a); if (!a) return LIBUSB_ERROR_NO_MEM;
+    a[0] = (libusb_device *)&fake_device; *l = a; return 1;
 }
 void libusb_free_device_list(libusb_device **l, int u) { (void)u; free(l); }
 int libusb_get_device_descriptor(libusb_device *d, struct libusb_device_descriptor *desc) {
@@ -184,6 +210,7 @@ int libusb_hotplug_deregister_callback(libusb_context *c, int h) { (void)c; (voi
 
 int libusb_bulk_transfer(libusb_device_handle *h, unsigned char ep, unsigned char *data, int len, int *actual, unsigned int timeout) {
     (void)h; (void)timeout;
+    if (!data || len < 0) return LIBUSB_ERROR_INVALID_PARAM;
     if (ep & 0x80) {
         if (len >= 40 && pop_reply(data)) { if (actual) *actual = 40; return 0; }
         if (actual) *actual = 0; tl("bulk IN with no reply queued"); return LIBUSB_ERROR_TIMEOUT;
@@ -192,27 +219,60 @@ int libusb_bulk_transfer(libusb_device_handle *h, unsigned char ep, unsigned cha
 }
 
 // async: completions are delivered from libusb_handle_events_timeout, like the real thing
-static struct libusb_transfer *pending[64]; static int np;
-static void complete_later(struct libusb_transfer *t) {
-    pthread_mutex_lock(&mu); if (np < 64) pending[np++] = t; pthread_mutex_unlock(&mu);
+// The queue grows as needed (a dropped transfer would leave the helper waiting for it forever). A transfer already
+// queued is not queued twice: its status is updated in place, so its callback runs once.
+static struct libusb_transfer **pending; static size_t np, pcap;
+static pthread_cond_t pending_cv = PTHREAD_COND_INITIALIZER;    // signalled (under mu) when a completion is queued
+static int complete_later(struct libusb_transfer *t, int status, int actual) {
+    int ok = 1;
+    pthread_mutex_lock(&mu);
+    t->status = status; t->actual_length = actual;
+    size_t i = 0; while (i < np && pending[i] != t) i++;
+    if (i == np) {
+        if (np == pcap) {
+            size_t nc = pcap ? pcap * 2 : 64; struct libusb_transfer **a = realloc(pending, nc * sizeof *a);
+            if (a) { pending = a; pcap = nc; } else ok = 0;
+        }
+        if (ok) { pending[np++] = t; pthread_cond_signal(&pending_cv); }
+    }
+    pthread_mutex_unlock(&mu);
+    if (!ok) tl("out of memory: transfer completion dropped");
+    return ok ? 0 : LIBUSB_ERROR_NO_MEM;
 }
 struct libusb_transfer *libusb_alloc_transfer(int n) {
-    return calloc(1, sizeof(struct libusb_transfer) + n * sizeof(struct libusb_iso_packet_descriptor));
+    if (n < 0) return NULL;
+    return calloc(1, sizeof(struct libusb_transfer) + (size_t)n * sizeof(struct libusb_iso_packet_descriptor));
 }
 void libusb_free_transfer(struct libusb_transfer *t) { free(t); }
 int libusb_submit_transfer(struct libusb_transfer *t) {
+    if (!t || t->length < 0 || (!t->buffer && t->length > 0)) return LIBUSB_ERROR_INVALID_PARAM;
     if (t->endpoint & 0x80) {
-        if (t->length >= 40 && pop_reply(t->buffer)) { t->actual_length = 40; t->status = TRANSFER_COMPLETED; }
-        else { t->actual_length = 0; t->status = TRANSFER_TIMED_OUT; tl("async IN with no reply queued"); }
-    } else { handle_out(t->buffer, t->length); t->actual_length = t->length; t->status = TRANSFER_COMPLETED; }
-    complete_later(t); return 0;
+        if (t->length >= 40 && pop_reply(t->buffer)) return complete_later(t, TRANSFER_COMPLETED, 40);
+        tl("async IN with no reply queued"); return complete_later(t, TRANSFER_TIMED_OUT, 0);
+    }
+    handle_out(t->buffer, t->length); return complete_later(t, TRANSFER_COMPLETED, t->length);
 }
-int libusb_cancel_transfer(struct libusb_transfer *t) { t->status = TRANSFER_CANCELLED; t->actual_length = 0; complete_later(t); return 0; }
+int libusb_cancel_transfer(struct libusb_transfer *t) {
+    if (!t) return LIBUSB_ERROR_INVALID_PARAM;
+    return complete_later(t, TRANSFER_CANCELLED, 0);
+}
+// Waits up to tv for a completion and runs every queued callback. A NULL or zero tv waits 1 ms, as this fake always
+// did, so a caller that polls with a zero timeout never spins.
 int libusb_handle_events_timeout(libusb_context *c, struct timeval *tv) {
-    (void)c; (void)tv;
-    struct libusb_transfer *batch[64]; int n;
-    pthread_mutex_lock(&mu); n = np; memcpy(batch, pending, n * sizeof *batch); np = 0; pthread_mutex_unlock(&mu);
-    for (int i = 0; i < n; i++) if (batch[i]->callback) batch[i]->callback(batch[i]);
-    if (!n) usleep(1000);
+    (void)c;
+    long long wait_ns = tv && (tv->tv_sec > 0 || tv->tv_usec > 0) ? (long long)tv->tv_sec * 1000000000LL + (long long)tv->tv_usec * 1000LL
+                                                                   : 1000000LL;
+    uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)wait_ns;   // monotonic: a clock change cannot stretch it
+    struct libusb_transfer **batch; size_t n;
+    pthread_mutex_lock(&mu);
+    while (!np) {
+        uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (t >= end) break;
+        struct timespec rel = { (time_t)((end - t) / 1000000000ull), (long)((end - t) % 1000000000ull) };
+        pthread_cond_timedwait_relative_np(&pending_cv, &mu, &rel);
+    }
+    batch = pending; n = np; pending = NULL; np = 0; pcap = 0;
+    pthread_mutex_unlock(&mu);
+    for (size_t i = 0; i < n; i++) if (batch[i]->callback) batch[i]->callback(batch[i]);
+    free(batch);
     return 0;
 }

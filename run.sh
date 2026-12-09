@@ -22,20 +22,31 @@ LIVE_COPY="$COPY_DIR/${LIVE_APP:t}"
 for f in bridge/pushbridge midihide/midihide usbfake/libusb-1.0.dylib; do
   [[ -f $HERE/$f ]] || { echo "$f is missing: run ./build.sh first." >&2; exit 1; }
 done
+[[ -d $LIVE_APP ]] || { echo "$LIVE_APP not found; set VPUSH_LIVE_APP to your Live app." >&2; exit 1; }
 mkdir -p -m 700 "$RUN"
 if [[ -L $RUN || ! -O $RUN ]]; then echo "$RUN is a link or belongs to another user; set USBFAKE_DIR to a folder of your own." >&2; exit 1; fi
 export USBFAKE_DIR=$RUN   # inherited by the helper Live starts
+mkdir -p -m 700 "$COPY_DIR"
+if [[ -L $COPY_DIR || ! -O $COPY_DIR ]]; then echo "$COPY_DIR is a link or belongs to another user; set VPUSH_LIVE_COPY_DIR to a folder of your own." >&2; exit 1; fi
 
 # checked before the trap is set: the trap asks Live to quit, and that must never reach a Live we did not start
 if pgrep -x Live >/dev/null; then echo "Live is already running; quit it first." >&2; exit 1; fi
 
+# runs once (Ctrl-C or SIGTERM exit, and the exit runs it); quits Live only if this run started it and it still runs
+cleaned=0
 cleanup() {
+  (( cleaned )) && return; cleaned=1
   [[ -n ${FP:-} ]] && kill $FP 2>/dev/null
-  osascript -e 'with timeout of 20 seconds' -e "tell application \"${LIVE_APP:t:r}\" to quit" -e 'end timeout' >/dev/null 2>&1
-  "$HERE/midihide/midihide" model-restore >/dev/null     # give a real Push its model property back
+  if [[ -n ${LP:-} ]] && kill -0 $LP 2>/dev/null; then
+    osascript -e 'on run argv' -e 'with timeout of 20 seconds' -e 'tell application (item 1 of argv) to quit' \
+      -e 'end timeout' -e 'end run' "${LIVE_APP:t:r}" >/dev/null 2>&1
+  fi
+  (( ${HID_MODEL:-0} )) && "$HERE/midihide/midihide" model-restore >/dev/null     # give a real Push its model property back
   echo "virtual push stopped (logs in $RUN)"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # a rig stopped from outside kills Live uncleanly; the next start would block on a "recover your work?" dialog
 LIVE_VER=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$LIVE_APP/Contents/Info.plist")
@@ -65,21 +76,26 @@ if [[ "$(cat "$STAMP" 2>/dev/null)" != "$WANT" ]]; then
   echo "building the fake helper in the clone from $LIVE_VER..."
   rm -rf "$HELPER"
   cp -cR "$LIVE_APP/Contents/Helpers/Push3.app" "$LIVE_COPY/Contents/Helpers/" || { echo "helper copy failed" >&2; exit 1; }
-  cp "$HERE/usbfake/libusb-1.0.dylib" "$HELPER/Contents/Frameworks/libusb-1.0.dylib"
+  cp "$HERE/usbfake/libusb-1.0.dylib" "$HELPER/Contents/Frameworks/libusb-1.0.dylib" || { echo "library copy failed" >&2; exit 1; }
   codesign --force --deep -s - "$HELPER" >/dev/null 2>&1 || { echo "codesign failed" >&2; exit 1; }
   echo "$WANT" > "$STAMP"
 fi
 
 # a real Push 3 that is attached would win the helper's port search (it keys on the MIDI model property):
 # give its ports another model for the session; names stay, so Live still detects the device
-"$HERE/midihide/midihide" model >/dev/null
+"$HERE/midihide/midihide" model >/dev/null; HID_MODEL=1
 "$HERE/bridge/pushbridge" "$RUN/pushbridge.log" & FP=$!
 # face: web (browser page served by pushbridge) or none. An old tab reconnects within about 1.3 s, so open a tab
-# only when no page has connected after 2 s (the bridge starts a fresh log, so every line is from this run).
-FACE=${VPUSH_FACE:-web}
+# only when no page has connected within 2 s (the bridge starts a fresh log, so every line is from this run).
+# Meanwhile a bridge that stops (a port already taken) ends the run before Live starts.
+FACE=${VPUSH_FACE:-web}; connected=0; tries=5; [[ $FACE == web ]] && tries=20
+for i in {1..$tries}; do
+  kill -0 $FP 2>/dev/null || { echo "pushbridge stopped at start; see $RUN/pushbridge.log" >&2; exit 1; }
+  [[ $FACE == web ]] && grep -q "web face connected" "$RUN/pushbridge.log" 2>/dev/null && { connected=1; break; }
+  sleep 0.1
+done
 if [[ $FACE == web ]]; then
-  sleep 2
-  if grep -q "web face connected" "$RUN/pushbridge.log" 2>/dev/null; then echo "face tab reused (a page reconnected)"
+  if (( connected )); then echo "face tab reused (a page reconnected)"
   else echo "face tab opened"; open "http://127.0.0.1:7477/"; fi
 fi
 

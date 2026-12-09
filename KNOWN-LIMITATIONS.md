@@ -4,6 +4,7 @@
 - The face pauses while its page is not on screen, because browsers stop painting hidden pages. It catches up when shown.
 - Allow about a minute after Live starts before the first presses. Presses at 40 seconds were ignored, at 60 seconds they worked; the cause is not identified.
 - If Live asks "This action will stop audio. Proceed?" when the rig quits it, the stop waits for that dialog.
+- If the set changed (a control moved from the face or a script), Live asks "Save changes to ... before closing?" on quit. `run.sh` gives up after 20 seconds and exits, leaving Live and its helper running behind that dialog; answer it in Live (seen 2026-12-09).
 - Blinking and pulsing lights run at 120 bpm whatever Live's tempo is: no MIDI clock reaches the Push ports.
 - MPE: the helper passes pressure, slide and per-note pitch bend to Live unchanged on the channels tested (1 to 5). Whether an MPE instrument in Live plays them as on the hardware is untested: only an instrument without MPE was tried.
 - Pitch bend across pads uses one semitone per pad width. The interval Live sends for each layout has not been identified, so layouts with larger steps bend too little.

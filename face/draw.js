@@ -111,22 +111,37 @@ function drawIcon(g, name, cx, cy, size, color) {
 const DUR = [1 / 6, 1 / 4, 1 / 2, 1, 2];      // 24th, 16th, 8th, quarter, half (beats)
 function ledLevel(led, now, bpm, clockStart) {
   if (!led || led.ch === 0) return 1;
-  const beat = 60000 / bpm, k = (led.ch - 1) % 5, d = DUR[k] * beat;
+  const beat = 60000 / (bpm > 0 && Number.isFinite(bpm) ? bpm : 120), k = (led.ch - 1) % 5, d = DUR[k] * beat;
   if (led.ch <= 5) return Math.min(1, (now - led.t0) / d);                          // one-shot ramp in
-  const ph = ((now - (clockStart ?? 0)) % d) / d;
+  const ph = (((now - (clockStart ?? 0)) % d) + d) % d / d;                          // 0..1 even if the clock started "later" than now
   if (led.ch <= 10) return 0.25 + 0.75 * (0.5 + 0.5 * Math.cos(2 * Math.PI * ph));    // pulse
   return ph < 0.5 ? 1 : 0.08;                                                           // blink
 }
-let LED_BRIGHT = 1;                              // Live's global LED brightness (sysex 06), set by drawFace
-function ledColor(control, led, palette, now, bpm, clockStart) {
-  if (led?.rgb) { const [r, gr, b] = led.rgb; return r + gr + b > 0 && LED_BRIGHT > 0.02 ? [r / 255, gr / 255, b / 255, LED_BRIGHT] : null; }   // sysex 3B colour
+// ledBright: Live's global LED brightness (sysex 06), 0..1; drawFace passes state.ledBright
+function ledColor(control, led, palette, now, bpm, clockStart, ledBright = 1) {
+  if (led?.rgb) { const [r, gr, b] = led.rgb; return r + gr + b > 0 && ledBright > 0.02 ? [r / 255, gr / 255, b / 255, ledBright] : null; }   // sysex 3B colour
   if (!led || led.idx === 0) return null;
-  const e = palette[led.idx & 127] || [0, 0, 0, 0], lv = ledLevel(led, now, bpm, clockStart) * LED_BRIGHT;
+  const e = palette[led.idx & 127] || [0, 0, 0, 0], lv = ledLevel(led, now, bpm, clockStart) * ledBright;
   if (lv <= 0.02) return null;
   if (control.led === 'white') { const w = e[3] / 255 * lv; return w > 0.02 ? [1, 1, 1, Math.min(1, 0.15 + w)] : null; }
   const m = Math.max(e[0], e[1], e[2]);
   if (m === 0) { const w = e[3] / 255 * lv; return w > 0.02 ? [1, 1, 1, w] : null; }
   return [e[0] / 255, e[1] / 255, e[2] / 255, Math.min(1, 0.2 + 0.8 * lv)];
+}
+
+// `count` dents between radii r0 and r1, rotated by `angle` (encoders and the jog wheel)
+function dents(g, cx, cy, angle, count, r0, r1) {
+  for (let k = 0; k < count; k++) { const a = angle + k * 2 * Math.PI / count; g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); g.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); }
+}
+
+// the fading arc of the last turn (arc: {dir, deg, t}): from the top, sweeping in the turn direction, with an arrowhead
+function turnArc(g, cx, cy, rr, arc, n, width, arrow, now) {
+  const f = Math.max(0, 1 - (now - arc.t) / 500);
+  if (f <= 0) return;
+  const sweep = Math.min(300, arc.deg) * Math.PI / 180 * arc.dir, a0 = -Math.PI / 2;
+  g.begin(); for (let k = 0; k <= n; k++) { const a = a0 + sweep * k / n; (k ? g.lineTo : g.moveTo).call(g, cx + Math.cos(a) * rr, cy + Math.sin(a) * rr); }
+  g.stroke([1, 1, 1, 0.9 * f], width);
+  arcArrow(g, cx, cy, rr, a0 + sweep, arc.dir, arrow, [1, 1, 1, f]);
 }
 
 // arrowhead at the end of a turn arc (angle ae on a circle of radius rr), pointing along the turn
@@ -156,14 +171,19 @@ function textLines(g, text, cx, cy, size, align, color, weight) {
 
 // Draw through an image cache: render `fn` once into an offscreen image per (key, signature), then paste it.
 // `cache` = { map: Map, sc: pixels per layout unit, hits, misses, live }; `g` needs offscreen(w, h, sc) -> { g, done() } and blit(img, x, y, sc).
-function drawCached(g, cache, key, sig, b, fn) {
-  const k = `${key}|${sig}`; let img = cache.map.get(k);
-  if (img) cache.hits++;
+// Least recently used images leave first (a hit moves its entry to the end), so the chassis and the controls in view
+// stay. `single`: one image per key (the console), replaced when its signature changes, so old ones never pile up.
+const CACHE_MAX = 900;
+function drawCached(g, cache, key, sig, b, fn, single = false) {
+  const k = single ? key : `${key}|${sig}`; let img = cache.map.get(k);
+  if (img && single && cache.slotSig?.[key] !== sig) img = undefined;
+  if (img) { cache.hits++; cache.map.delete(k); cache.map.set(k, img); }
   else {
     cache.misses++;
     const o = g.offscreen(b.w, b.h, cache.sc); o.g.translate(-b.x, -b.y); fn(o.g); img = o.done();
-    cache.map.set(k, img);
-    if (cache.map.size > 900) { let n = 250; for (const key2 of cache.map.keys()) { cache.map.delete(key2); if (--n <= 0) break; } }   // drop the oldest
+    if (single) (cache.slotSig ??= {})[key] = sig;
+    cache.map.delete(k); cache.map.set(k, img);
+    while (cache.map.size > CACHE_MAX) cache.map.delete(cache.map.keys().next().value);
   }
   g.blit(img, b.x, b.y, cache.sc);
 }
@@ -172,7 +192,7 @@ function drawFace(g, L, state, palette, now, opts = {}) {
   const S = opts.scale ?? 1, cache = opts.cache ?? null;
   g.save(); g.scale(S);
   const { leds, pressed, touched, bpm = 120, clockStart = 0 } = state;
-  LED_BRIGHT = state.ledBright ?? 1;
+  const ledBright = Math.min(1, Math.max(0, state.ledBright ?? 1));
   const ledOf = (c, sub) => leds.get(c.midi.cc !== undefined ? `cc${c.midi.cc}` : c.midi.note !== undefined ? `note${c.midi.note}` : sub ?? '');
   const drawStatic = gg => {
     gg.begin(); gg.roundRect(0, 0, L.W, L.H, 36); gg.fill(CHASSIS);
@@ -196,13 +216,13 @@ function drawFace(g, L, state, palette, now, opts = {}) {
       gg.begin(); gg.roundRect(P.x, P.y, P.w, P.h, 6); gg.stroke(KEY_EDGE, 2);
       lines.forEach((e, k) => gg.text(e, P.x + 12, P.y + P.h - 14 - (lines.length - 1 - k) * 19, 15, 'left', 'normal', [1, 0.72, 0.32, k === lines.length - 1 ? 1 : 0.45 + 0.1 * k]));
     };
-    if (cache) drawCached(g, cache, 'console', lines.join('\n'), { x: P.x - 4, y: P.y - 4, w: P.w + 8, h: P.h + 8 }, drawCon); else drawCon(g);
+    if (cache) drawCached(g, cache, 'console', lines.join('\n'), { x: P.x - 4, y: P.y - 4, w: P.w + 8, h: P.h + 8 }, drawCon, true); else drawCon(g);
   }
 
   const overlays = [];                       // drawn after every control, so nothing paints over them
-  const drawOne = (g, c) => {
+  const drawOne = (g, c, pre) => {                // pre: the LED colour when the caller already has it
     const cx = c.x + c.w / 2, cy = c.y + c.h / 2, down = pressed.has(c.id), led = ledOf(c);
-    const col = ledColor(c, led, palette, now, bpm, clockStart);
+    const col = pre !== undefined ? pre : ledColor(c, led, palette, now, bpm, clockStart, ledBright);
     switch (c.kind) {
       case 'pad': {
         const r = 6;
@@ -289,17 +309,9 @@ function drawFace(g, L, state, palette, now, opts = {}) {
         g.begin(); g.circle(cx, cy, r); g.fill(pr ? [0.2, 0.2, 0.21, 1] : ENC);
         g.begin(); g.circle(cx, cy, r - 3); g.stroke(pr ? [1, 1, 1, 0.95] : t ? [0.9, 0.9, 0.9, 0.9] : ENC_RING, pr ? 5 : 4);
         g.begin();
-        for (let k = 0; k < 16; k++) { const a = (E.angle ?? 0) + k * Math.PI / 8; g.moveTo(cx + Math.cos(a) * (r * 0.5), cy + Math.sin(a) * (r * 0.5)); g.lineTo(cx + Math.cos(a) * (r * 0.62), cy + Math.sin(a) * (r * 0.62)); }
+        dents(g, cx, cy, E.angle ?? 0, 16, r * 0.5, r * 0.62);
         g.stroke(pr ? [0.8, 0.8, 0.8, 0.9] : [0.22, 0.22, 0.23, 1], 2);
-        if (E.arc) {
-          const f = Math.max(0, 1 - (now - E.arc.t) / 500);
-          if (f > 0) {
-            const sweep = Math.min(300, E.arc.deg) * Math.PI / 180 * E.arc.dir, a0 = -Math.PI / 2, n = 16;
-            g.begin(); for (let k = 0; k <= n; k++) { const a = a0 + sweep * k / n; (k ? g.lineTo : g.moveTo).call(g, cx + Math.cos(a) * (r - 3), cy + Math.sin(a) * (r - 3)); }
-            g.stroke([1, 1, 1, 0.9 * f], pr ? 6 : 4);
-            arcArrow(g, cx, cy, r - 3, a0 + sweep, E.arc.dir, pr ? 18 : 12, [1, 1, 1, f]);
-          }
-        }
+        if (E.arc) turnArc(g, cx, cy, r - 3, E.arc, 16, pr ? 6 : 4, pr ? 18 : 12, now);
         if (c.id !== 'volume' && c.id !== 'tempo') break;
         drawIcon(g, 'tri-down', cx, c.y + c.h + 16, pr ? 22 : 18, pr ? [1, 1, 1, 1] : PRINT_OFF);      // the press print under Volume and Tempo
         break;
@@ -312,20 +324,11 @@ function drawFace(g, L, state, palette, now, opts = {}) {
         if (pressedJ) { g.begin(); g.circle(cx, cy, r - 14); g.fill([1, 1, 1, 0.08]); }
         // 24 dents that rotate with the accumulated turn
         g.begin();
-        for (let k = 0; k < 24; k++) { const a = (J.angle ?? 0) + k * Math.PI / 12; g.moveTo(cx + Math.cos(a) * (r * 0.62), cy + Math.sin(a) * (r * 0.62)); g.lineTo(cx + Math.cos(a) * (r * 0.72), cy + Math.sin(a) * (r * 0.72)); }
+        dents(g, cx, cy, J.angle ?? 0, 24, r * 0.62, r * 0.72);
         g.stroke(pressedJ ? [0.8, 0.8, 0.8, 0.9] : [0.24, 0.24, 0.25, 1], 3);
         g.begin(); g.circle(cx, cy, r * 0.78); g.stroke([0.16, 0.16, 0.17, 1], 2);
         // arc while turning: from the top, sweeping in the direction of the turn, fading out
-        if (J.arc) {
-          const age = (now - J.arc.t) / 500, f = Math.max(0, 1 - age);
-          if (f > 0) {
-            const sweep = Math.min(300, J.arc.deg) * Math.PI / 180 * J.arc.dir, a0 = -Math.PI / 2, n = 24;
-            g.begin();
-            for (let k = 0; k <= n; k++) { const a = a0 + sweep * k / n; (k ? g.lineTo : g.moveTo).call(g, cx + Math.cos(a) * (r - 4), cy + Math.sin(a) * (r - 4)); }
-            g.stroke([1, 1, 1, 0.9 * f], pressedJ ? 8 : 6);
-            arcArrow(g, cx, cy, r - 4, a0 + sweep, J.arc.dir, pressedJ ? 26 : 18, [1, 1, 1, f]);
-          }
-        }
+        if (J.arc) turnArc(g, cx, cy, r - 4, J.arc, 24, pressedJ ? 8 : 6, pressedJ ? 26 : 18, now);
         // printed arrows: nudge left / right beside the wheel, press below; they light while active
         const nf = J.nudge && now - (J.nudgeT ?? 0) < 250 ? 1 : 0;
         drawIcon(g, 'tri-left', c.x - 18, cy, J.nudge === 'left' && nf ? 24 : 16, J.nudge === 'left' && nf ? [1, 1, 1, 1] : PRINT_OFF);
@@ -338,11 +341,11 @@ function drawFace(g, L, state, palette, now, opts = {}) {
         key(g, c.x + 3, c.y + 3, c.w - 6, c.h - 6, 8);
         for (const [k, [ix, iy, ic, cc]] of Object.entries(dirs)) {
           if (pressed.has(`dpad:${k}`)) { drawIcon(g, ic, ix, iy, 30, PRESS); continue; }
-          const dcol = ledColor({ led: 'white' }, leds.get(`cc${cc}`), palette, now, bpm, clockStart);
+          const dcol = ledColor({ led: 'white' }, leds.get(`cc${cc}`), palette, now, bpm, clockStart, ledBright);
           drawIcon(g, ic, ix, iy, 24, dcol ?? PRINT_OFF);
         }
         g.begin(); g.roundRect(cx - 34, cy - 34, 68, 68, 6); g.stroke(pressed.has('dpad:center') ? PRESS : touched.has('dpad') ? [0.9, 0.9, 0.9, 0.9] : [0.3, 0.3, 0.31, 1], pressed.has('dpad:center') ? 4 : 2);
-        drawIcon(g, 'dot', cx, cy, 10, ledColor({ led: 'white' }, leds.get('cc91'), palette, now, bpm, clockStart) ?? PRINT_OFF);
+        drawIcon(g, 'dot', cx, cy, 10, ledColor({ led: 'white' }, leds.get('cc91'), palette, now, bpm, clockStart, ledBright) ?? PRINT_OFF);
         break;
       }
       case 'strip': {
@@ -353,7 +356,7 @@ function drawFace(g, L, state, palette, now, opts = {}) {
           const n = 31, step = (c.h - 28) / n;
           state.stripLeds.forEach((lv, i) => {
             if (!lv) return;
-            g.begin(); g.roundRect(c.x + 42, c.y + c.h - 14 - (i + 1) * step + 2, c.w - 84, step - 4, 2); g.fill([1, 1, 1, lv / 7 * LED_BRIGHT]);
+            g.begin(); g.roundRect(c.x + 42, c.y + c.h - 14 - (i + 1) * step + 2, c.w - 84, step - 4, 2); g.fill([1, 1, 1, lv / 7 * ledBright]);
           });
         }
         const pos = state.strip ?? 0.5, py = c.y + c.h - 14 - pos * (c.h - 28);          // 0 bottom .. 1 top
@@ -377,7 +380,7 @@ function drawFace(g, L, state, palette, now, opts = {}) {
       case 'jog': { const J = state.jog ?? {}; if ((J.arc && now - J.arc.t < 500) || (J.nudge && now - (J.nudgeT ?? 0) < 250)) return null;
         return `${touched.has(c.id) ? 1 : 0}|${pressed.has('jog:press') ? 1 : 0}|${((J.angle ?? 0) % (Math.PI / 12)).toFixed(2)}`; }
       case 'dpad': return ['up', 'down', 'left', 'right', 'center'].map(k => pressed.has(`dpad:${k}`) ? 1 : 0).join('') + (touched.has('dpad') ? 1 : 0) +
-        dpadCc.map(cc => q(ledColor({ led: 'white' }, leds.get(`cc${cc}`), palette, now, bpm, clockStart))).join('|');
+        dpadCc.map(cc => q(ledColor({ led: 'white' }, leds.get(`cc${cc}`), palette, now, bpm, clockStart, ledBright))).join('|');
       default: return null;                                                // strip: drawn live
     }
   };
@@ -385,8 +388,14 @@ function drawFace(g, L, state, palette, now, opts = {}) {
   for (const c of L.controls) {
     if (opts.skip?.has(c.kind)) continue;                       // profiling only: `skip <kinds>` message
     if (cache) {
-      const down = pressed.has(c.id), col = ledColor(c, ledOf(c), palette, now, bpm, clockStart), sig = sigOf(c, down, col);
-      if (sig !== null) { const m = MARGIN[c.kind] ?? 16; drawCached(g, cache, c.id, sig, { x: c.x - m, y: c.y - m, w: c.w + 2 * m, h: c.h + 2 * m + (c.kind === 'pad' ? 6 : 0) }, gg => drawOne(gg, c)); continue; }
+      const down = pressed.has(c.id), col = ledColor(c, ledOf(c), palette, now, bpm, clockStart, ledBright), sig = sigOf(c, down, col);
+      if (sig !== null) {
+        // pads and display buttons draw the same picture wherever they sit (only size and bar side matter), so they
+        // share images: 64 pads in one colour are one image, not 64
+        const m = MARGIN[c.kind] ?? 16, shared = c.kind === 'pad' || c.kind === 'disp';
+        const key = shared ? `${c.kind}:${c.w}x${c.h}:${c.bar ?? ''}` : c.id;
+        drawCached(g, cache, key, sig, { x: c.x - m, y: c.y - m, w: c.w + 2 * m, h: c.h + 2 * m + (c.kind === 'pad' ? 6 : 0) }, gg => drawOne(gg, c, col)); continue;
+      }
       cache.live++;
     }
     drawOne(g, c);
