@@ -2,7 +2,7 @@
 
 ## 0.2.1 (2026-12-13)
 
-Fixes for `run.sh` and the face. No compiled part changed, so no rebuild is needed. Tested with Ableton Live 13 Beta on an Apple silicon Mac, with a real Push 3 attached.
+Fixes for `run.sh` and the face. No compiled part changed, so no rebuild is needed. Tested with Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.
 
 Fixed (`run.sh`):
 
