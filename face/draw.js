@@ -367,7 +367,8 @@ function drawFace(g, L, state, palette, now, opts = {}) {
     }
   
   };
-  const q = k => k ? `${Math.round(k[0] * 24)},${Math.round(k[1] * 24)},${Math.round(k[2] * 24)},${Math.round(k[3] * 24)}` : '-';
+  // colour channels keep their 8 bits (LED colours are dim: at 24 steps different hues shared an image); the level, which animates, keeps 24 steps
+  const q = k => k ? `${Math.round(k[0] * 255)},${Math.round(k[1] * 255)},${Math.round(k[2] * 255)},${Math.round(k[3] * 24)}` : '-';
   const dpadCc = [46, 47, 44, 45, 91];
   // a control is cached as an image while nothing about it animates; the signature is everything its drawing depends on
   const sigOf = (c, down, col) => {

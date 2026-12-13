@@ -107,7 +107,7 @@ The UDP port has no authentication: any program on your Mac can send MIDI as the
 | `VPUSH_LIVE_APP` | `/Applications/Ableton Live 13 Beta.app` | The Live to clone and start. See `docs/live-12.md`. |
 | `VPUSH_FACE` | `web` | `web` opens the face in your browser unless a page reconnects within 2 seconds; `none` opens nothing (scripted runs). |
 | `USBFAKE_DIR` | `$TMPDIR/virtual-push` | The folder for logs and `frame.bin`. Created with mode 700. |
-| `VPUSH_LIVE_COPY_DIR` | `$TMPDIR/virtual-push-live` | Where the Live clone goes. |
+| `VPUSH_LIVE_COPY_DIR` | `$TMPDIR/virtual-push-live` | Where the Live clone goes. `run.sh` refuses a folder that would put the clone over the Live it clones, and a folder that already holds an app of that name it did not put there. |
 | `PUSHBRIDGE_NO_3A38` | unset | When set, the bridge does not answer Push sysex `3A` and `38`. |
 | `MIDISPY_LOG` | unset | A log file for the MIDI spy when you load it into a helper by hand with `DYLD_INSERT_LIBRARIES`. |
 

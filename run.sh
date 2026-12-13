@@ -26,8 +26,12 @@ done
 mkdir -p -m 700 "$RUN"
 if [[ -L $RUN || ! -O $RUN ]]; then echo "$RUN is a link or belongs to another user; set USBFAKE_DIR to a folder of your own." >&2; exit 1; fi
 export USBFAKE_DIR=$RUN   # inherited by the helper Live starts
+# the clone is deleted and remade when Live is updated: it must never be the Live it is cloned from, nor hold it, nor
+# be an app this script did not put there (.metadata_never_index beside the clone marks it as made here)
+if [[ ${LIVE_APP:A}/ == ${LIVE_COPY:A}/* || ${COPY_DIR:A}/ == ${LIVE_APP:A}/* ]]; then echo "$COPY_DIR would put the clone over $LIVE_APP; set VPUSH_LIVE_COPY_DIR to another folder." >&2; exit 1; fi
 mkdir -p -m 700 "$COPY_DIR"
 if [[ -L $COPY_DIR || ! -O $COPY_DIR ]]; then echo "$COPY_DIR is a link or belongs to another user; set VPUSH_LIVE_COPY_DIR to a folder of your own." >&2; exit 1; fi
+if [[ -L $LIVE_COPY || ( -e $LIVE_COPY && ! -e $COPY_DIR/.metadata_never_index ) ]]; then echo "$LIVE_COPY is a link or was not made by this script; move it away or set VPUSH_LIVE_COPY_DIR to another folder." >&2; exit 1; fi
 
 # checked before the trap is set: the trap asks Live to quit, and that must never reach a Live we did not start
 if pgrep -x Live >/dev/null; then echo "Live is already running; quit it first." >&2; exit 1; fi
@@ -84,9 +88,10 @@ fi
 # a real Push 3 that is attached would win the helper's port search (it keys on the MIDI model property):
 # give its ports another model for the session; names stay, so Live still detects the device
 "$HERE/midihide/midihide" model >/dev/null; HID_MODEL=1
+rm -f "$RUN/pushbridge.log"      # the last run's log must not answer the "page connected?" check below
 "$HERE/bridge/pushbridge" "$RUN/pushbridge.log" & FP=$!
 # face: web (browser page served by pushbridge) or none. An old tab reconnects within about 1.3 s, so open a tab
-# only when no page has connected within 2 s (the bridge starts a fresh log, so every line is from this run).
+# only when no page has connected within 2 s (the old log is removed above, so every line is from this run).
 # Meanwhile a bridge that stops (a port already taken) ends the run before Live starts.
 FACE=${VPUSH_FACE:-web}; connected=0; tries=5; [[ $FACE == web ]] && tries=20
 for i in {1..$tries}; do

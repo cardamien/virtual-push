@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.1 (2026-12-13)
+
+Fixes for `run.sh` and the face. No compiled part changed, so no rebuild is needed. Tested with Ableton Live 13 Beta on an Apple silicon Mac, with a real Push 3 attached.
+
+Fixed (`run.sh`):
+
+- `VPUSH_LIVE_COPY_DIR` set to the folder that holds Live (or to a folder inside Live) is now refused. Before, `run.sh` deleted the Push helper of the Live it was cloning.
+- A copy folder that already holds an app with Live's name, not put there by `run.sh`, is now refused. Before, that app was deleted and replaced when its version differed. `run.sh` knows its own clone by the `.metadata_never_index` file it leaves beside it.
+- The face tab now opens when no page is connected. Before, `run.sh` could read the previous run's log before the bridge replaced it, report "face tab reused" and open nothing.
+
+Fixed (face):
+
+- Lit pads and buttons whose colours differ only slightly now each get their own picture. Two different dim colours could be drawn as one (a green and a yellow-green from the palette, or a dim red and a dim blue).
+
 ## 0.2.0 (2026-12-09)
 
 Rebuild with `./build.sh` after updating. Tested with Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.

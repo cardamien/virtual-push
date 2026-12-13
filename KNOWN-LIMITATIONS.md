@@ -17,3 +17,4 @@
 - The helper in the clone is signed ad hoc, not by Ableton. That is fine for a local launch and not for Gatekeeper.
 - The frame rate is a fixed 20 ms sleep in the fake library, so the screen runs below the hardware's 48 frames a second (33 to 35 measured).
 - Pad lights: the face shows palette colours with Live's blink and pulse channels, free RGB colours (sysex `3B`: XYZ glow, Rhythm Generator sliders), the touch strip LEDs (`19`), and LED and display brightness (`06`, `08`). It was checked on 5 melodic and 7 drum layouts.
+- With a real Push 3 attached (0.2.1 and 0.2.0, one session each, 2026-12-13): the rig starts, the screen follows the Mix and Device buttons and the real Push gets its model property back on exit, but a pad pressed over UDP got no note echo from Live on an empty MIDI track. Without a real Push attached the same press was echoed (0.2.0). Not investigated.
