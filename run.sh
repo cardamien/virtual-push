@@ -39,13 +39,19 @@ if pgrep -x Live >/dev/null; then echo "Live is already running; quit it first."
 # runs once (Ctrl-C or SIGTERM exit, and the exit runs it); quits Live only if this run started it and it still runs
 cleaned=0
 cleanup() {
+  local rc=$?                                       # the exit status so far; a failed restore must not hide it
   (( cleaned )) && return; cleaned=1
   [[ -n ${FP:-} ]] && kill $FP 2>/dev/null
   if [[ -n ${LP:-} ]] && kill -0 $LP 2>/dev/null; then
     osascript -e 'on run argv' -e 'with timeout of 20 seconds' -e 'tell application (item 1 of argv) to quit' \
       -e 'end timeout' -e 'end run' "${LIVE_APP:t:r}" >/dev/null 2>&1
   fi
-  (( ${HID_MODEL:-0} )) && "$HERE/midihide/midihide" model-restore >/dev/null     # give a real Push its model property back
+  # give a real Push its model property back
+  if (( ${HID_MODEL:-0} )) && ! "$HERE/midihide/midihide" model-restore >/dev/null; then
+    echo "midihide could not restore a real Push's MIDI model property; run midihide/midihide model-restore." >&2
+    echo "virtual push stopped (logs in $RUN)"
+    (( rc == 0 )) && exit 1; return
+  fi
   echo "virtual push stopped (logs in $RUN)"
 }
 trap cleanup EXIT
@@ -87,8 +93,12 @@ fi
 
 # a real Push 3 that is attached would win the helper's port search (it keys on the MIDI model property):
 # give its ports another model for the session; names stay, so Live still detects the device
-"$HERE/midihide/midihide" model >/dev/null; HID_MODEL=1
+HID_MODEL=1      # set first: a hide that fails halfway is restored on exit too
+if ! "$HERE/midihide/midihide" model >/dev/null; then
+  echo "midihide could not hide a real Push's MIDI model property; Live not started." >&2; exit 1
+fi
 rm -f "$RUN/pushbridge.log"      # the last run's log must not answer the "page connected?" check below
+rm -f "$RUN/frame.bin"           # nor may the last run's screen show before this run's helper draws one
 "$HERE/bridge/pushbridge" "$RUN/pushbridge.log" & FP=$!
 # face: web (browser page served by pushbridge) or none. An old tab reconnects within about 1.3 s, so open a tab
 # only when no page has connected within 2 s (the old log is removed above, so every line is from this run).

@@ -25,8 +25,8 @@
   function connect() {
     ws = new WebSocket(`ws://${location.hostname || '127.0.0.1'}:7478`);
     ws.binaryType = 'arraybuffer';
-    // a (re)started bridge resends every light it knows: forget the old run's lights first
-    ws.onopen = () => { wsOpen = true; state.leds.clear(); state.stripLeds = null; ws.send(JSON.stringify({ resend: 1 })); redraw(); };
+    // a (re)started bridge resends every light it knows and sends its current screen: forget the old ones first
+    ws.onopen = () => { wsOpen = true; state.leds.clear(); state.stripLeds = null; screenFrames = 0; ws.send(JSON.stringify({ resend: 1 })); redraw(); };
     ws.onclose = () => { wsOpen = false; redraw(); setTimeout(connect, 1000); };
     ws.onmessage = ev => {
       if (typeof ev.data !== 'string') { screenFrame(ev.data); return; }
@@ -312,16 +312,16 @@
     const dt = Math.max(0.001, (now() - stats.t0) / 1000);
     status.textContent = `${wsOpen ? 'connected' : 'connecting to pushbridge...'}  ·  screen ${(stats.frames / dt).toFixed(0)} fps  ·  paints ${(stats.paints / dt).toFixed(0)}/s, ${(stats.paintMs / Math.max(1, stats.paints)).toFixed(1)} ms`;
     status.className = wsOpen ? 'ok' : 'wait'; cvRect = null;            // the bar's text may have moved the canvas
-    // every 10 s (5 ticks of 2 s, all counted) the page tells the bridge its rates (logged there): what a measurement
-    // needs when the page is not watched
-    totals.frames += stats.frames; totals.paints += stats.paints; totals.paintMs += stats.paintMs;
+    // every 5 ticks (about 10 s, all counted) the page tells the bridge its rates (logged there): what a measurement
+    // needs when the page is not watched. Rates use the time that really passed: a background tab's timer runs late.
+    totals.frames += stats.frames; totals.paints += stats.paints; totals.paintMs += stats.paintMs; totals.s += dt;
     if (++statTicks % 5 === 0) {
-      if (wsOpen) ws.send(JSON.stringify({ stats: { fps: +(totals.frames / 10).toFixed(1), paints: +(totals.paints / 10).toFixed(1), paintMs: +(totals.paintMs / Math.max(1, totals.paints)).toFixed(2), visible: document.visibilityState } }));
-      totals.frames = 0; totals.paints = 0; totals.paintMs = 0;
+      if (wsOpen) ws.send(JSON.stringify({ stats: { fps: +(totals.frames / totals.s).toFixed(1), paints: +(totals.paints / totals.s).toFixed(1), paintMs: +(totals.paintMs / Math.max(1, totals.paints)).toFixed(2), visible: document.visibilityState } }));
+      totals.frames = 0; totals.paints = 0; totals.paintMs = 0; totals.s = 0;
     }
     stats.frames = 0; stats.paints = 0; stats.paintMs = 0; stats.t0 = now();
   }, 2000);
-  let statTicks = 0; const totals = { frames: 0, paints: 0, paintMs: 0 };
+  let statTicks = 0; const totals = { frames: 0, paints: 0, paintMs: 0, s: 0 };
   window.vpush = { state, stats, imgCache };            // for inspection from the console
   window.addEventListener('resize', fit);
   fit(); connect();

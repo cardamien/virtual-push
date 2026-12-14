@@ -337,7 +337,7 @@ function drawFace(g, L, state, palette, now, opts = {}) {
         break;
       }
       case 'dpad': {
-        const dirs = { up: [cx, c.y + 32, 'tri-up', 46], down: [cx, c.y + c.h - 32, 'tri-down', 47], left: [c.x + 34, cy, 'tri-left', 44], right: [c.x + c.w - 34, cy, 'tri-right', 45] };
+        const m = c.midi, dirs = { up: [cx, c.y + 32, 'tri-up', m.up], down: [cx, c.y + c.h - 32, 'tri-down', m.down], left: [c.x + 34, cy, 'tri-left', m.left], right: [c.x + c.w - 34, cy, 'tri-right', m.right] };
         key(g, c.x + 3, c.y + 3, c.w - 6, c.h - 6, 8);
         for (const [k, [ix, iy, ic, cc]] of Object.entries(dirs)) {
           if (pressed.has(`dpad:${k}`)) { drawIcon(g, ic, ix, iy, 30, PRESS); continue; }
@@ -345,7 +345,7 @@ function drawFace(g, L, state, palette, now, opts = {}) {
           drawIcon(g, ic, ix, iy, 24, dcol ?? PRINT_OFF);
         }
         g.begin(); g.roundRect(cx - 34, cy - 34, 68, 68, 6); g.stroke(pressed.has('dpad:center') ? PRESS : touched.has('dpad') ? [0.9, 0.9, 0.9, 0.9] : [0.3, 0.3, 0.31, 1], pressed.has('dpad:center') ? 4 : 2);
-        drawIcon(g, 'dot', cx, cy, 10, ledColor({ led: 'white' }, leds.get('cc91'), palette, now, bpm, clockStart, ledBright) ?? PRINT_OFF);
+        drawIcon(g, 'dot', cx, cy, 10, ledColor({ led: 'white' }, leds.get(`cc${m.center}`), palette, now, bpm, clockStart, ledBright) ?? PRINT_OFF);
         break;
       }
       case 'strip': {
@@ -369,7 +369,7 @@ function drawFace(g, L, state, palette, now, opts = {}) {
   };
   // colour channels keep their 8 bits (LED colours are dim: at 24 steps different hues shared an image); the level, which animates, keeps 24 steps
   const q = k => k ? `${Math.round(k[0] * 255)},${Math.round(k[1] * 255)},${Math.round(k[2] * 255)},${Math.round(k[3] * 24)}` : '-';
-  const dpadCc = [46, 47, 44, 45, 91];
+  const DPAD = ['up', 'down', 'left', 'right', 'center'];             // the arrow pad's parts, its CCs in the layout
   // a control is cached as an image while nothing about it animates; the signature is everything its drawing depends on
   const sigOf = (c, down, col) => {
     switch (c.kind) {
@@ -380,8 +380,8 @@ function drawFace(g, L, state, palette, now, opts = {}) {
         return `${touched.has(c.id) ? 1 : 0}|${pressed.has(`${c.id}:press`) ? 1 : 0}|${((E.angle ?? 0) % (Math.PI / 8)).toFixed(2)}`; }
       case 'jog': { const J = state.jog ?? {}; if ((J.arc && now - J.arc.t < 500) || (J.nudge && now - (J.nudgeT ?? 0) < 250)) return null;
         return `${touched.has(c.id) ? 1 : 0}|${pressed.has('jog:press') ? 1 : 0}|${((J.angle ?? 0) % (Math.PI / 12)).toFixed(2)}`; }
-      case 'dpad': return ['up', 'down', 'left', 'right', 'center'].map(k => pressed.has(`dpad:${k}`) ? 1 : 0).join('') + (touched.has('dpad') ? 1 : 0) +
-        dpadCc.map(cc => q(ledColor({ led: 'white' }, leds.get(`cc${cc}`), palette, now, bpm, clockStart, ledBright))).join('|');
+      case 'dpad': return DPAD.map(k => pressed.has(`dpad:${k}`) ? 1 : 0).join('') + (touched.has('dpad') ? 1 : 0) +
+        DPAD.map(k => q(ledColor({ led: 'white' }, leds.get(`cc${c.midi[k]}`), palette, now, bpm, clockStart, ledBright))).join('|');
       default: return null;                                                // strip: drawn live
     }
   };

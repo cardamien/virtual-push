@@ -27,7 +27,7 @@ Follow the README's Quick start. The rig starts Live on your set, so use a throw
 ## Checks before a pull request
 
 ```bash
-zsh -n run.sh build.sh
+zsh -n run.sh && zsh -n build.sh
 ./build.sh
 for f in face/*.js face/web/*.js; do node --check "$f"; done
 python3 -c "import json; json.load(open('data/push3-palette.json'))"

@@ -59,10 +59,10 @@ for e in eps where (name(e).contains("Push 3") || rawName(e).contains("Push 3") 
         // the device too: the helper matches "Push 3" anywhere in the display name (device name + endpoint name) or the model
         var ent = MIDIEntityRef(); MIDIEndpointGetEntity(e, &ent); var dev = MIDIDeviceRef(); if ent != 0 { MIDIEntityGetDevice(ent, &dev) }
         if dev != 0 {
-            setString(dev, kMIDIPropertyName, rename ? "Hardware controller" : "Ableton Push 3")
-            setString(dev, kMIDIPropertyModel, rename ? "Hardware" : "Ableton Push 3")
+            check(setString(dev, kMIDIPropertyName, rename ? "Hardware controller" : "Ableton Push 3"), "set device name")
+            check(setString(dev, kMIDIPropertyModel, rename ? "Hardware" : "Ableton Push 3"), "set device model")
         }
-        setString(e, kMIDIPropertyModel, rename ? "Hardware" : "Ableton Push 3")
+        check(setString(e, kMIDIPropertyModel, rename ? "Hardware" : "Ableton Push 3"), "set model")
         let rc = setString(e, kMIDIPropertyName, new); check(rc, "rename")
         print("\(n) -> \(rawName(e)) (rc \(rc)) display: \(name(e))")
     default: // list, hide, show

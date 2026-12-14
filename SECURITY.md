@@ -17,7 +17,7 @@ Any program that runs as you can use the UDP ports and the WebSocket without an 
 
 - `$TMPDIR/virtual-push/` (or `$USBFAKE_DIR`) holds `pushbridge.log` and `usbfake.log`. The bridge log records the MIDI traffic in both directions, and `frame.bin` holds the current screen. The folder is created with mode 700, and `run.sh` refuses a folder that belongs to another user or is a link. Delete the folder when you are done.
 - `run.sh` copies Ableton Live into `$TMPDIR/virtual-push-live/` and replaces the Push helper in the copy with a version that loads a stand-in USB library, signed ad hoc. The installed Live is not changed: `run.sh` refuses a copy folder that is a link, belongs to another user, overlaps the installed Live, or already holds an app of the same name that `run.sh` did not put there. The library runs inside the helper process of the copy. Delete the folder to remove the copy.
-- While the rig runs, `midihide` changes the MIDI model property of an attached real Push so the helper binds the virtual ports. `run.sh` restores it on exit.
+- While the rig runs, `midihide` changes the MIDI model property of an attached real Push so the helper binds the virtual ports. `run.sh` restores it on exit and reports a restore that fails; when the change itself fails, it restores what it changed and does not start Live.
 
 ## Report a vulnerability
 

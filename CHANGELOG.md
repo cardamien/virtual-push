@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.2 (2026-12-14)
+
+Fixes for `run.sh`, `midihide`, the face and the contribution checks. Rebuild with `./build.sh` after updating (`midihide` changed). Tested with Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.
+
+Fixed (`run.sh`):
+
+- When `midihide model` fails, `run.sh` now restores what it changed and stops before Live starts. Before, Live started with a real Push still visible to the helper.
+- The previous run's screen no longer shows when the rig starts again: `run.sh` deletes the old `frame.bin` before the bridge starts.
+- When `midihide model-restore` fails on exit, `run.sh` now says so and exits 1, or keeps the error it already had. Before, the failure was silent and the exit status was Live's.
+
+Fixed (`midihide`):
+
+- `midihide rename` and `restore` now exit 1 and name the failed write when the device name, the device model or an endpoint's model cannot be set. Before, only the endpoint name was checked, so a partial rename reported success.
+
+Fixed (face):
+
+- A page that reconnects to the bridge now clears its screen until the bridge sends one. Before, a reused tab kept showing the previous run's screen.
+- The rates the page reports to the bridge log every 10 seconds now divide by the time that really passed. A background tab, whose timers run late, reported rates that were too high.
+
+Fixed (contribution checks):
+
+- The syntax check in `CONTRIBUTING.md` now checks `run.sh` and `build.sh` one at a time. `zsh -n` reads only the first file it is given, so an error in `build.sh` went unnoticed.
+
 ## 0.2.1 (2026-12-13)
 
 Fixes for `run.sh` and the face. No compiled part changed, so no rebuild is needed. Tested with Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.
