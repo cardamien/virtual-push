@@ -1,6 +1,6 @@
 # Known limitations
 
-- One pointer at a time: the face handles one mouse or touch pointer, so chords cannot be played. Dragging from one pad onto the next keeps the first pad held and turns the motion into slide and bend.
+- One pointer at a time: the face handles one mouse or touch pointer, so chords cannot be played. Shift and Select can be latched with a Shift-click, so one pointer can combine them with a pad. Dragging from one pad onto the next keeps the first pad held and turns the motion into slide and bend.
 - The face pauses while its page is not on screen, because browsers stop painting hidden pages. It catches up when shown.
 - Allow about a minute after Live starts before the first presses. Presses at 40 seconds were ignored, at 60 seconds they worked; the cause is not identified.
 - If Live asks "This action will stop audio. Proceed?" when the rig quits it, the stop waits for that dialog.

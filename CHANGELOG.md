@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.3 (2026-12-14)
+
+Select latching on the face, and fixes for the bridge, the face and the fake USB library. Rebuild with `./build.sh` after updating (the bridge and the fake library changed). Tested with Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.
+
+Added (face):
+
+- Select latches with a Shift-click, as Shift already did: the next click lets it go. One pointer can then hold Select and press a clip pad, which selects the clip without launching it.
+
+Fixed (bridge):
+
+- A MIDI message from Live too long for one UDP datagram to 7476 is now logged with its length and the reason it was not sent. Before, it was dropped without a trace while the browser face still got it.
+- A page still receiving one screen when the next one arrived now gets that newer screen when it is free. Before, it kept the older screen until the picture changed again, which on a still screen could be indefinitely.
+- The bridge now stops with exit 1, naming the failed step, when it cannot create its MIDI client or a port, set a port's manufacturer or model, or start the page's listeners. Before, it logged at most a line, reported it was up, and `run.sh` started Live with no usable Push.
+- When a page's connection drops, the bridge now releases the pads and buttons that page still held, unless another page holds them too. Before, a pad released while the page was disconnected stayed held in Live.
+
+Fixed (face):
+
+- A page whose connection drops now forgets its held pad and its latched Shift or Select. Before, a latched Shift stayed lit on a bridge that had never seen it pressed, and a pad held across the drop sent its release into the next session.
+
+Fixed (fake USB library):
+
+- A transfer cancelled by another transfer's callback, while both wait in the same batch of completions, now gets one callback. Before, it got two: one in that batch and one in the next, which could reach a transfer the helper had already reused or freed.
+
+Performance (face):
+
+A pad or button lit with a one-shot fade-in no longer keeps the page repainting about 30 times a second after the fade ends: it stops once the light reaches full level, as a steady light does. Measured over a 10-second window once the fade had ended, with the face's scripts in Node and a stand-in canvas (the page's own JavaScript only, not the browser's drawing), 7 runs each, median:
+
+| Case | 0.2.2 | 0.2.3 |
+|---|---|---|
+| Ended one-shot fade: paints | 303 | 0 |
+| Ended one-shot fade: CPU time | 48.5 ms | 0.008 ms |
+| Steady light: paints | 0 | 0 |
+| Blinking light: paints | 303 | 303 |
+
 ## 0.2.2 (2026-12-14)
 
 Fixes for `run.sh`, `midihide`, the face and the contribution checks. Rebuild with `./build.sh` after updating (`midihide` changed). Tested with Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.

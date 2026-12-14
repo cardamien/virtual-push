@@ -21,6 +21,7 @@ It is a web page (`web/index.html` and `web/face.js`), served by `pushbridge` at
 | Control | Do this | What the Push sends |
 |---|---|---|
 | Button | click | press and release |
+| Shift, Select | click while holding the computer's Shift key; click again to let go | press, held until the next click; a ring marks the held button. One pointer can then hold Shift or Select and press a pad (Select plus a clip pad selects the clip without launching it). A dropped connection lets go |
 | Pad | click; height of the click sets velocity (bottom soft, top hard) | note on its own MPE channel |
 | Pad, while held | drag up or down | slide (per-note CC 74), shown by a marker line; sent only with MPE on |
 | Pad, while held | drag sideways, across neighbouring pads | pitch bend, an arrow grows from the pad centre in the bend direction; the console shows semitones |

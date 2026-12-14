@@ -243,14 +243,16 @@ func localhost(_ port: UInt16) -> sockaddr_in {
     return a
 }
 let maxAddr = localhost(7476)
-// called from the MIDI, UDP, web and main threads: each send uses its own copy of the address
+// called from the MIDI, UDP, web and main threads: each send uses its own copy of the address. One OSC message per
+// datagram; one the system refuses (above all a long sysex, past the UDP size limit) is logged with its length and cause.
 func sendMax(_ d: [UInt8]) {
     var addr = maxAddr
-    d.withUnsafeBufferPointer { p in
+    let sent = d.withUnsafeBufferPointer { p in
         withUnsafePointer(to: &addr) { a in
-            a.withMemoryRebound(to: sockaddr.self, capacity: 1) { _ = sendto(toMax, p.baseAddress, p.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            a.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(toMax, p.baseAddress, p.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
     }
+    if sent < 0 { let err = errno; write("\(Date().timeIntervalSince1970) OSC to 7476: \(d.count) bytes not sent: \(String(cString: strerror(err)))") }
 }
 
 let fromMax = socket(AF_INET, SOCK_DGRAM, 0)
@@ -260,7 +262,10 @@ guard withUnsafePointer(to: &inAddr, { $0.withMemoryRebound(to: sockaddr.self, c
 
 // MARK: - CoreMIDI
 let entities = ["Live Port", "User Port", "External Port"]
-var client = MIDIClientRef(); MIDIClientCreateWithBlock("Ableton Push 3" as CFString, &client) { _ in }
+// a setup call that fails stops the bridge before it says it is up: Live would find no Push, or one it does not know
+func checkMIDI(_ st: OSStatus, _ what: String) { if st != noErr { fatal("CoreMIDI: \(what) failed (OSStatus \(st))") } }
+var client = MIDIClientRef(); let clientStatus = MIDIClientCreateWithBlock("Ableton Push 3" as CFString, &client) { _ in }
+checkMIDI(clientStatus, "create client")
 // MIDI input state. CoreMIDI may run the three destinations' callbacks on more than one thread: midiLock guards the
 // parsers (one per port) and clockCount. All of it exists before any destination is created, and so do all three
 // sources (replies leave from sources[port]).
@@ -269,12 +274,12 @@ nonisolated(unsafe) var parsers = entities.indices.map { MIDIStreamParser(port: 
 nonisolated(unsafe) var clockCount = 0
 nonisolated(unsafe) var clockT0 = Date().timeIntervalSince1970     // main thread only
 var made: [MIDIEndpointRef] = []
-for e in entities { var src = MIDIEndpointRef(); MIDISourceCreate(client, "Ableton Push 3 (\(e))" as CFString, &src); made.append(src) }
+for e in entities { var src = MIDIEndpointRef(); checkMIDI(MIDISourceCreate(client, "Ableton Push 3 (\(e))" as CFString, &src), "create source Ableton Push 3 (\(e))"); made.append(src) }
 let sources = made
 for (port, e) in entities.enumerated() {
     let name = "Ableton Push 3 (\(e))"
     var dst = MIDIEndpointRef()
-    MIDIDestinationCreateWithBlock(client, name as CFString, &dst) { list, _ in
+    let st = MIDIDestinationCreateWithBlock(client, name as CFString, &dst) { list, _ in
         // walk the packets by pointer (a packet's data may exceed the 256 inline bytes); the parser joins sysex spanning packets
         var pkt = UnsafePointer(withUnsafePointer(to: &UnsafeMutablePointer(mutating: list).pointee.packet) { $0 })
         var msgs: [[UInt8]] = []
@@ -297,9 +302,10 @@ for (port, e) in entities.enumerated() {
             else { deliver(port, e, m) }
         }
     }
+    checkMIDI(st, "create destination \(name)")
     for ep in [sources[port], dst] {
-        MIDIObjectSetStringProperty(ep, kMIDIPropertyManufacturer, "Ableton" as CFString)
-        MIDIObjectSetStringProperty(ep, kMIDIPropertyModel, "Ableton Push 3" as CFString)
+        checkMIDI(MIDIObjectSetStringProperty(ep, kMIDIPropertyManufacturer, "Ableton" as CFString), "set manufacturer on \(name)")
+        checkMIDI(MIDIObjectSetStringProperty(ep, kMIDIPropertyModel, "Ableton Push 3" as CFString), "set model on \(name)")
     }
     write("created \(name)")
 }
@@ -364,6 +370,9 @@ final class Web: @unchecked Sendable {                               // its stat
     var http: NWListener?, wsListener: NWListener?
     var clients: [ObjectIdentifier: NWConnection] = [:]
     var framePending: Set<ObjectIdentifier> = []                     // a frame still being sent: skip the next one for that client
+    var frameGen = 0, sentGen: [ObjectIdentifier: Int] = [:]          // lastFrame's number, and the one each client was last sent
+    // per page, what it pressed and has not released: (port, status with channel, number) -> the release to send if it goes
+    var held: [ObjectIdentifier: [[UInt8]: (Int, [UInt8])]] = [:]
     let faceDir: URL
     let frameURL: URL
     var lastFrame = Data(), lastMtime = timespec(), lastIno: ino_t = 0, framesSent = 0, framesRead = 0
@@ -450,7 +459,8 @@ final class Web: @unchecked Sendable {                               // its stat
                     receive(c)
                 case .failed, .cancelled:
                     if clients.removeValue(forKey: id) != nil { write("\(Date().timeIntervalSince1970) web face left (\(clients.count))") }
-                    framePending.remove(id); if clients.isEmpty { setPolling(false) }
+                    framePending.remove(id); sentGen[id] = nil; if clients.isEmpty { setPolling(false) }
+                    releaseHeld(id)
                 default: break
                 }
             }
@@ -466,8 +476,9 @@ final class Web: @unchecked Sendable {                               // its stat
     func receive(_ c: NWConnection) {
         c.receiveMessage { [unowned self] data, _, _, err in
             if let d = data, !d.isEmpty, let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
-                if let b = o["midi"] as? [Int] { faceOut(0, b.map { UInt8(truncatingIfNeeded: $0) }, "web") }
-                if let b = o["midi2"] as? [Int] { faceOut(1, b.map { UInt8(truncatingIfNeeded: $0) }, "web") }
+                let id = ObjectIdentifier(c)
+                if let b = o["midi"] as? [Int] { let m = b.map { UInt8(truncatingIfNeeded: $0) }; faceOut(0, m, "web"); track(id, 0, m) }
+                if let b = o["midi2"] as? [Int] { let m = b.map { UInt8(truncatingIfNeeded: $0) }; faceOut(1, m, "web"); track(id, 1, m) }
                 if let st = o["stats"], let j = try? JSONSerialization.data(withJSONObject: st) { write("\(Date().timeIntervalSince1970) web stats " + String(decoding: j, as: UTF8.self)) }
                 if o["resend"] != nil {
                     let states = leds.all(); for (p, m) in states { send(c, inJSON(p, m)) }
@@ -475,6 +486,23 @@ final class Web: @unchecked Sendable {                               // its stat
                 }
             }
             if err == nil { receive(c) } else { c.cancel() }
+        }
+    }
+    // a note on, or a control change to 127 (a button down), is held until its release; anything else on it releases it
+    func track(_ id: ObjectIdentifier, _ port: Int, _ m: [UInt8]) {
+        guard m.count == 3 else { return }
+        let st = m[0] & 0xF0, ch = m[0] & 0x0F
+        guard st == 0x90 || st == 0x80 || st == 0xB0 else { return }
+        let kind: UInt8 = st == 0xB0 ? 0xB0 : 0x90, key = [UInt8(port), kind | ch, m[1]]
+        if st == 0x90 && m[2] > 0 { held[id, default: [:]][key] = (port, [0x80 | ch, m[1], 0]) }
+        else if st == 0xB0 && m[2] == 127 { held[id, default: [:]][key] = (port, [0xB0 | ch, m[1], 0]) }
+        else { held[id]?[key] = nil }
+    }
+    // a page that is gone releases what it held, except what another page still holds (it was pressed there too)
+    func releaseHeld(_ id: ObjectIdentifier) {
+        guard let mine = held.removeValue(forKey: id) else { return }
+        for (key, (port, m)) in mine.sorted(by: { $0.key.lexicographicallyPrecedes($1.key) }) where !held.values.contains(where: { $0[key] != nil }) {
+            faceOut(port, m, "web, page lost")
         }
     }
     func send(_ c: NWConnection, _ text: String) {
@@ -491,17 +519,21 @@ final class Web: @unchecked Sendable {                               // its stat
         guard let d = try? Data(contentsOf: frameURL), d.count == 960 * 160 * 2 else { return false }
         framesRead += 1
         if d == lastFrame { return false }
-        lastFrame = d
+        lastFrame = d; frameGen += 1
         for (id, c) in clients where !framePending.contains(id) { sendFrame(d, c, id) }
         return true
     }
     func sendFrame(_ d: Data, _ c: NWConnection, _ id: ObjectIdentifier) {
         let ctx = NWConnection.ContentContext(identifier: "f", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)])
-        framePending.insert(id); framesSent += 1
-        c.send(content: d, contentContext: ctx, isComplete: true, completion: .contentProcessed { [unowned self] _ in framePending.remove(id) })
+        framePending.insert(id); sentGen[id] = frameGen; framesSent += 1
+        // a client that was busy when a newer frame came gets the latest one now: one frame in flight per client, no queue
+        c.send(content: d, contentContext: ctx, isComplete: true, completion: .contentProcessed { [unowned self] _ in
+            framePending.remove(id)
+            if let c = clients[id], sentGen[id] != frameGen { sendFrame(lastFrame, c, id) }
+        })
     }
 }
-do { try web.startHTTP(); try web.startWS() } catch { write("web face listeners failed: \(error)") }
+do { try web.startHTTP(); try web.startWS() } catch { fatal("web face: cannot start listeners: \(error)") }
 
 // Active Sensing like the hardware, and the tempo from the clock count
 Timer.scheduledTimer(withTimeInterval: 0.27, repeats: true) { _ in midiOut(0, [0xFE]); midiOut(1, [0xFE]) }

@@ -27,7 +27,7 @@
     ws.binaryType = 'arraybuffer';
     // a (re)started bridge resends every light it knows and sends its current screen: forget the old ones first
     ws.onopen = () => { wsOpen = true; state.leds.clear(); state.stripLeds = null; screenFrames = 0; ws.send(JSON.stringify({ resend: 1 })); redraw(); };
-    ws.onclose = () => { wsOpen = false; redraw(); setTimeout(connect, 1000); };
+    ws.onclose = () => { wsOpen = false; forget(); redraw(); setTimeout(connect, 1000); };
     ws.onmessage = ev => {
       if (typeof ev.data !== 'string') { screenFrame(ev.data); return; }
       let m; try { m = JSON.parse(ev.data); } catch (e) { return; }      // a malformed message is ignored
@@ -36,6 +36,12 @@
       else if (m.bpm !== undefined) state.bpm = m.bpm || 120;
       else if (m.transport) { if (m.transport === 'start' || m.transport === 'continue') state.clockStart = now(); }
     };
+  }
+  // a lost connection drops what this page holds or latched: the bridge releases it in Live, and nothing is sent for it
+  // later (a release, or a latch shown lit, that the next session never saw pressed)
+  function forget() {
+    state.pressed.clear(); state.touched.clear(); state.latched.clear(); state.padPress = {};
+    held = null; heldPointer = null; hoverId = null; clearTimeout(dwell);
   }
   const send = (...b) => { if (wsOpen) ws.send(JSON.stringify({ midi: b })); };
   const cc = (n, v, ch = 0) => send(0xB0 | ch, n, v);
@@ -123,7 +129,8 @@
   let animTimer = null;                                    // one pending animation tick at most
   function animating() {
     const t = now();
-    for (const l of state.leds.values()) if (l.ch !== 0 && l.idx !== 0) return true;
+    // a lit LED on an animation channel, except a one-shot ramp (channels 1-5) that has reached full level (draw.js's ledLevel)
+    for (const l of state.leds.values()) if (l.ch !== 0 && l.idx !== 0 && !(l.ch <= 5 && ledLevel(l, t, state.bpm, state.clockStart) >= 1)) return true;
     if (state.jog.arc && t - state.jog.arc.t < 600) return true;
     if (state.jog.nudge && t - state.jog.nudgeT < 300) return true;
     for (const e of Object.values(state.enc)) if (e.arc && t - e.arc.t < 600) return true;
@@ -157,6 +164,7 @@
   // --- gestures
   let held = null, heldSub = null, heldPointer = null, jogLast = 0, jogAcc = 0, encLast = 0, encAng = 0, encAccY = 0, encStartY = 0, encAround = false, padLogT = 0;
   const DETENT = Math.PI / 12, ENC_DETENT = 8;
+  const LATCHES = new Set(['shift', 'select']);          // buttons a Shift-click latches, so one pointer can hold them and play
   const ACCEL_FROM = 14, ACCEL_PER = 14, ACCEL_MAX = 4;   // mouse acceleration, as the hardware's encoders
   let accelT = 0, accelV = 0, accelG = 1;
   function accel(detents) {
@@ -222,9 +230,9 @@
       encAround = Math.hypot(fx - (c.x + c.w / 2), fy - (c.y + c.h / 2)) > c.w * 0.3 ? true : h.sub === 'press' ? null : false;
       if (h.sub === 'press') { state.pressed.add(`${c.id}:press`); cc(c.midi.press, 127); log(`${c.id} pressed`); }
     } else if (c.kind === 'strip') { state.touched.add('strip'); noteOn(c.midi.touch, 127); stripTo(c, fy); }
-    else if (c.id === 'shift' && (e.shiftKey || state.latched.has('shift'))) {      // Shift-click on Shift latches it
-      if (state.latched.has('shift')) { state.latched.delete('shift'); state.pressed.delete('shift'); cc(49, 0); log('shift unlatched'); }
-      else { state.latched.add('shift'); state.pressed.add('shift'); cc(49, 127); log('shift latched'); }
+    else if (LATCHES.has(c.id) && (e.shiftKey || state.latched.has(c.id))) {     // Shift-click on Shift or Select latches it
+      if (state.latched.has(c.id)) { state.latched.delete(c.id); state.pressed.delete(c.id); cc(c.midi.cc, 0); log(`${c.id} unlatched`); }
+      else { state.latched.add(c.id); state.pressed.add(c.id); cc(c.midi.cc, 127); log(`${c.id} latched`); }
       try { cv.releasePointerCapture(e.pointerId); } catch (err) { /* not captured */ }
       held = null;
     } else { state.pressed.add(c.kind === 'dpad' ? `dpad:${h.sub}` : c.id); press(c, c.kind === 'pad' ? h : h.sub); }
@@ -254,7 +262,7 @@
       else if (heldSub === 'left' || heldSub === 'right') cc(heldSub === 'left' ? c.midi.left : c.midi.right, 0); }
     else if (c.kind === 'enc') { if (state.pressed.has(`${c.id}:press`)) { state.pressed.delete(`${c.id}:press`); cc(c.midi.press, 0); log(`${c.id} released`); } }
     else if (c.kind === 'strip') { state.touched.delete('strip'); noteOn(c.midi.touch, 0); state.strip = 0.5; bend(8192); log('strip released'); }
-    else if (c.id === 'shift' && state.latched.has('shift')) { /* stays latched */ }
+    else if (LATCHES.has(c.id) && state.latched.has(c.id)) { /* stays latched */ }
     else { state.pressed.delete(c.kind === 'dpad' ? `dpad:${heldSub}` : c.id); release(c, heldSub); }
     held = null; heldPointer = null;
     if (e.blur) idleOut(); else idle(e);

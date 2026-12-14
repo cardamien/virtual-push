@@ -220,7 +220,8 @@ int libusb_bulk_transfer(libusb_device_handle *h, unsigned char ep, unsigned cha
 
 // async: completions are delivered from libusb_handle_events_timeout, like the real thing
 // The queue grows as needed (a dropped transfer would leave the helper waiting for it forever). A transfer already
-// queued is not queued twice: its status is updated in place, so its callback runs once.
+// queued is not queued twice: its status is updated in place, so its callback runs once. A transfer stays in the queue
+// until its own callback is about to run, so a callback that cancels a later one in the same batch updates it in place.
 static struct libusb_transfer **pending; static size_t np, pcap;
 static pthread_cond_t pending_cv = PTHREAD_COND_INITIALIZER;    // signalled (under mu) when a completion is queued
 static int complete_later(struct libusb_transfer *t, int status, int actual) {
@@ -263,16 +264,20 @@ int libusb_handle_events_timeout(libusb_context *c, struct timeval *tv) {
     long long wait_ns = tv && (tv->tv_sec > 0 || tv->tv_usec > 0) ? (long long)tv->tv_sec * 1000000000LL + (long long)tv->tv_usec * 1000LL
                                                                    : 1000000LL;
     uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)wait_ns;   // monotonic: a clock change cannot stretch it
-    struct libusb_transfer **batch; size_t n;
     pthread_mutex_lock(&mu);
     while (!np) {
         uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (t >= end) break;
         struct timespec rel = { (time_t)((end - t) / 1000000000ull), (long)((end - t) % 1000000000ull) };
         pthread_cond_timedwait_relative_np(&pending_cv, &mu, &rel);
     }
-    batch = pending; n = np; pending = NULL; np = 0; pcap = 0;
+    // the batch: what is queued now, taken one at a time from the front; what callbacks queue waits for the next call
+    for (size_t left = np; left > 0; left--) {
+        struct libusb_transfer *t = pending[0];
+        memmove(pending, pending + 1, --np * sizeof *pending);
+        pthread_mutex_unlock(&mu);
+        if (t->callback) t->callback(t);                            // unlocked: a callback may submit or cancel
+        pthread_mutex_lock(&mu);
+    }
     pthread_mutex_unlock(&mu);
-    for (size_t i = 0; i < n; i++) if (batch[i]->callback) batch[i]->callback(batch[i]);
-    free(batch);
     return 0;
 }
