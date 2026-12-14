@@ -199,6 +199,7 @@
     o.arc.t = t;
   }
   function turn(c, steps) {
+    steps = Math.max(-64, Math.min(63, steps));           // one message carries at most 63 steps right or 64 left: draw and log only those
     if (!steps) return;                                   // 0 would send 128, not a valid data byte
     const v = steps > 0 ? Math.min(63, steps) : 128 + Math.max(-64, steps);   // relative: 1..63 right, 127.. left
     cc(c.midi.cc, v);

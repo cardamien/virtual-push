@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4 (2026-12-14)
+
+One fix for the face's drawing. No compiled part changed, so no rebuild is needed. Tested with Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.
+
+Fixed (face):
+
+- A very fast encoder or jog wheel drag now turns the drawn knob, grows its arc and logs only the steps actually sent: at most 63 right or 64 left per message. Before, the picture and the console showed the full drag (for example -100) while Live received -64.
+
 ## 0.2.3 (2026-12-14)
 
 Select latching on the face, and fixes for the bridge, the face and the fake USB library. Rebuild with `./build.sh` after updating (the bridge and the fake library changed). Tested with Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.
