@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.5 (2026-12-16)
+
+Documentation only: no code changed, so no rebuild is needed. Tested with the current Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.
+
+Added (README):
+
+- The messages a script needs to show a device, open its banks, choose a bank and turn an encoder.
+- Four findings about Max for Live devices on the Push: which Parameter Visibility settings show, how far an encoder moves each kind of parameter, when a `live.banks` change moves the Push to another bank, and which display options have no effect yet.
+
 ## 0.2.4 (2026-12-14)
 
 One fix for the face's drawing. No compiled part changed, so no rebuild is needed. Tested with Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.

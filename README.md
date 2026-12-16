@@ -68,6 +68,15 @@ The rig supplies both and keeps the real helper:
 | `$TMPDIR/virtual-push/usbfake.log` | One line per USB command and a frame counter every 500 frames. |
 | `$TMPDIR/virtual-push/pushbridge.log` | The bridge's log, including every MIDI message in both directions. |
 
+To show and play a device from a script, use these control changes on channel 1 (press 127, then release 0):
+
+| Control | Message |
+|---|---|
+| Device button: show the selected device | CC 110 |
+| First button above the screen: open the banks of the first device | CC 102 |
+| Buttons below the screen: choose a bank, once the banks are open | CC 20 to 27 |
+| Encoders above the screen | touch with note 0 to 7, turn with CC 71 to 78 (1 is a step right, 127 a step left), release the note |
+
 A script that listens on 7476 binds the port itself; send `/resend` after it starts. Control numbers are those of the Push 3 (Play is control change 85 on channel 1; `face/layout.js` lists every control).
 
 This example presses Play and saves the screen as a PNG. It uses only the Python standard library.
@@ -138,6 +147,10 @@ What was learned while building the rig. These are observations on Live and its 
 - Screen protocol, recorded from a real Push 3 (firmware 1.5.4) and the same as the public Push 2 display protocol: USB vendor `2982`, product `1969`, interface 0, bulk OUT endpoint `01`, bulk IN endpoint `81`. A frame is a 16-byte header `ff cc aa 88 00 ...` and then 327,680 bytes: 160 lines of 2,048 bytes (960 pixels of 16-bit BGR565 little-endian, then 128 padding bytes), the whole buffer XOR-ed with `e7 f3 e7 ff` repeating. The helper sends about 48 frames a second whether or not anything changed. The 128 padding bytes alternate between two values on a static screen, so compare pixels only.
 - Startup: six commands of 16 bytes `f8 f8 13 13 <cmd> 00 00 00 <sub> 00 ...`, each answered by 40 bytes on the IN endpoint: `0a` system information (serial at bytes 16 to 19, uptime in seconds at 20 to 23, package version at 24 to 27), then `01` with sub `06 08 07 00 09` for the pmc, apc, xySensor, startupImage and imagery firmware versions. Nothing else crosses USB; the rest is MIDI. The replies are embedded in `usbfake/usbfake.c`.
 - A `live.push` picture changes at most about 30 times a second.
+- A Max for Live parameter with the Parameter Visibility Visible or Visible (Not Stored) shows on the Push and follows the encoder, but Live's parameter list leaves it out, so it cannot be automated. One with Stored Only or Hidden leaves its bank slot empty.
+- The same eight encoder steps moved a Visible parameter twice as far as an automatable one with the same range (7.94 against 3.97 of 127).
+- Adding or renaming a `live.banks` bank while the device's banks are open on the Push moves the Push to the last bank. With the banks closed, it stays where it was. Deleting the bank on show froze the device view.
+- The `live.banks` options for an encoder's label, value and dial style, and the `display` attribute of `live.push`, change nothing on the Push yet. `request_view_state_change` through the Live API does change them.
 - The helper's Python traceback `version_info ... ValueError: not enough values to unpack (expected 3, got 2)` also appears with a real Push. Ignore it.
 - `docs/layouts-and-generators.md` explains how Push layouts and generators work inside the helper's script, and three ways to add one.
 - `data/push3-palette.json` holds Live's LED palette and the hardware's settings, read from a Push 3.
