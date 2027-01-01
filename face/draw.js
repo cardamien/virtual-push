@@ -12,9 +12,29 @@
 //   bpm: animation tempo (from MIDI clock, default 120)
 //   clockStart: ms of the last MIDI Start, for blink phase
 
-const CHASSIS = [0.11, 0.11, 0.115, 1], PLATE = [0.075, 0.075, 0.08, 1], KEY = [0.14, 0.14, 0.145, 1];
-const KEY_EDGE = [0.2, 0.2, 0.21, 1], PRINT_OFF = [0.5, 0.5, 0.5, 1], PAD_OFF = [0.62, 0.63, 0.58, 1];   // unlit pad: greyish cream silicone, no light behind it (Push 3 photo)
-const ENC = [0.09, 0.09, 0.095, 1], ENC_RING = [0.22, 0.22, 0.23, 1], SCREEN = [0, 0, 0, 1], DIVIDER = [0.26, 0.26, 0.27, 1];
+const hex = (h, a = 1) => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255, a];
+const CHASSIS_TOP = hex('#383b43'), CHASSIS_BOT = hex('#24272f');
+const PLATE_TOP = hex('#343740'), PLATE_BOT = hex('#2d3038'), PLATE_EDGE = [0, 0, 0, 0.42], SEAM = [0, 0, 0, 0.55];
+const ENC_TOP = hex('#383b44'), ENC_BOT = hex('#22252d'), ENC_RIM = hex('#575b64');
+const PAD_OFF_C = hex('#c1c0b9'), PAD_OFF_E = hex('#aaa9a4');   // unlit pad: warm silicone, no light behind it
+const PAD_W_C = hex('#fafaff'), PAD_W_E = hex('#c8cede');       // lit white pad
+const PRINT_OFF = [0.58, 0.59, 0.62, 1], SCREEN = [0, 0, 0, 1];
+const fillLin = (g, x0, y0, x1, y1, stops) => g.linearFill ? g.linearFill(x0, y0, x1, y1, stops) : g.fill(stops[0][1]);
+const fillRad = (g, cx, cy, r0, r1, stops) => g.radialFill ? g.radialFill(cx, cy, r0, r1, stops) : g.fill(stops[0][1]);
+const strokeLin = (g, x0, y0, x1, y1, stops, w) => g.linearStroke ? g.linearStroke(x0, y0, x1, y1, stops, w) : g.stroke(stops[0][1], w);
+
+function padColors(col, down) {
+  if (!col) return down ? [hex('#dcdbd5'), hex('#c2c1bc')] : [PAD_OFF_C, PAD_OFF_E];
+  const m = Math.max(col[0], col[1], col[2], 1e-3), I = Math.min(1, Math.sqrt(m * col[3]));
+  const t = [col[0] / m, col[1] / m, col[2] / m];
+  const sat = 1 - Math.min(t[0], t[1], t[2]);
+  const mix = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, 1];
+  if (sat < 0.15) return [mix(PAD_OFF_C, PAD_W_C, I), mix(PAD_OFF_E, PAD_W_E, I)];
+  const core = mix(t, [1, 1, 1], 0.64);
+  const edge = mix(t, PAD_OFF_E, 0.29);
+  const edgeMix = Math.min(1, I * (0.72 + 0.28 * sat));
+  return [mix(PAD_OFF_C, core, I), mix(PAD_OFF_E, edge, edgeMix)];
+}
 
 // --- SVG path data -> adapter calls (M L H V C S Q T A Z, absolute and relative)
 function svgPath(g, d, ox, oy, s) {
@@ -129,11 +149,6 @@ function ledColor(control, led, palette, now, bpm, clockStart, ledBright = 1) {
   return [e[0] / 255, e[1] / 255, e[2] / 255, Math.min(1, 0.2 + 0.8 * lv)];
 }
 
-// `count` dents between radii r0 and r1, rotated by `angle` (encoders and the jog wheel)
-function dents(g, cx, cy, angle, count, r0, r1) {
-  for (let k = 0; k < count; k++) { const a = angle + k * 2 * Math.PI / count; g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); g.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); }
-}
-
 // the fading arc of the last turn (arc: {dir, deg, t}): from the top, sweeping in the turn direction, with an arrowhead
 function turnArc(g, cx, cy, rr, arc, n, width, arrow, now) {
   const f = Math.max(0, 1 - (now - arc.t) / 500);
@@ -155,12 +170,30 @@ function arcArrow(g, cx, cy, rr, ae, dir, size, color) {
   g.stroke(color, size * 0.35);
 }
 
-// --- a key: raised at rest (light top edge, dark bottom edge), sunk when pressed
-const KEY_TOP = [0.3, 0.3, 0.31, 1], KEY_BOTTOM = [0.03, 0.03, 0.035, 1], KEY_DOWN = [0.085, 0.085, 0.09, 1], PRESS = [1, 1, 1, 1];
+// --- a standalone matte rubber key (subtle inset edge, no harsh top stripe)
+const PRESS = [1, 1, 1, 1];
 function key(g, x, y, w, h, r) {
-  g.begin(); g.roundRect(x, y, w, h, r); g.fill(KEY);
-  g.begin(); g.moveTo(x + r, y + 1.5); g.lineTo(x + w - r, y + 1.5); g.stroke(KEY_TOP, 2);
-  g.begin(); g.moveTo(x + r, y + h - 1.5); g.lineTo(x + w - r, y + h - 1.5); g.stroke(KEY_BOTTOM, 3);
+  g.begin(); g.roundRect(x, y, w, h, r); fillLin(g, x, y, x, y + h, [[0, PLATE_TOP], [1, PLATE_BOT]]);
+  g.begin(); g.roundRect(x, y, w, h, r); g.stroke(PLATE_EDGE, 1.5);
+  g.begin(); g.roundRect(x + 1, y + 1, w - 2, h - 2, Math.max(0, r - 1)); g.stroke([1, 1, 1, 0.045], 1);
+}
+
+// --- a dark satin rotary cap (encoders and jog wheel): soft cast shadow below, gradient body, fine top rim highlight
+function rotaryCap(g, cx, cy, r, touched, down) {
+  g.begin(); g.circle(cx, cy + r * 0.30, r * 1.30);
+  fillRad(g, cx, cy + r * 0.30, r * 0.55, r * 1.30, [[0, [0, 0, 0, 0.8]], [0.55, [0, 0, 0, 0.38]], [1, [0, 0, 0, 0]]]);
+  g.begin(); g.circle(cx, cy, r);
+  if (down) fillLin(g, cx, cy - r, cx, cy + r, [[0, hex('#464a55')], [1, hex('#2b2f38')]]);
+  else fillLin(g, cx, cy - r, cx, cy + r, [[0, ENC_TOP], [1, ENC_BOT]]);
+  g.begin(); g.circle(cx, cy, r); g.stroke([0, 0, 0, 0.55], 1.5);
+  if (down) {
+    g.begin(); g.circle(cx, cy, r - 2.5); g.stroke([1, 1, 1, 0.92], 4);
+  } else if (touched) {
+    g.begin(); g.circle(cx, cy, r - 2.5); g.stroke([0.9, 0.92, 0.96, 0.85], 3);
+  } else {
+    g.begin(); g.circle(cx, cy, r - 1.2);
+    strokeLin(g, cx, cy - r, cx, cy + r, [[0, ENC_RIM], [0.45, [ENC_RIM[0], ENC_RIM[1], ENC_RIM[2], 0.28]], [1, [0, 0, 0, 0]]], 1.4);
+  }
 }
 
 // --- the face ---------------------------------------------------------------
@@ -172,16 +205,14 @@ function textLines(g, text, cx, cy, size, align, color, weight) {
 // Draw through an image cache: render `fn` once into an offscreen image per (key, signature), then paste it.
 // `cache` = { map: Map, sc: pixels per layout unit, hits, misses, live }; `g` needs offscreen(w, h, sc) -> { g, done() } and blit(img, x, y, sc).
 // Least recently used images leave first (a hit moves its entry to the end), so the chassis and the controls in view
-// stay. `single`: one image per key (the console), replaced when its signature changes, so old ones never pile up.
+// stay.
 const CACHE_MAX = 900;
-function drawCached(g, cache, key, sig, b, fn, single = false) {
-  const k = single ? key : `${key}|${sig}`; let img = cache.map.get(k);
-  if (img && single && cache.slotSig?.[key] !== sig) img = undefined;
+function drawCached(g, cache, key, sig, b, fn) {
+  const k = `${key}|${sig}`; let img = cache.map.get(k);
   if (img) { cache.hits++; cache.map.delete(k); cache.map.set(k, img); }
   else {
     cache.misses++;
     const o = g.offscreen(b.w, b.h, cache.sc); o.g.translate(-b.x, -b.y); fn(o.g); img = o.done();
-    if (single) (cache.slotSig ??= {})[key] = sig;
     cache.map.delete(k); cache.map.set(k, img);
     while (cache.map.size > CACHE_MAX) cache.map.delete(cache.map.keys().next().value);
   }
@@ -195,29 +226,34 @@ function drawFace(g, L, state, palette, now, opts = {}) {
   const ledBright = Math.min(1, Math.max(0, state.ledBright ?? 1));
   const ledOf = (c, sub) => leds.get(c.midi.cc !== undefined ? `cc${c.midi.cc}` : c.midi.note !== undefined ? `note${c.midi.note}` : sub ?? '');
   const drawStatic = gg => {
-    gg.begin(); gg.roundRect(0, 0, L.W, L.H, 36); gg.fill(CHASSIS);
+    gg.begin(); gg.roundRect(0, 0, L.W, L.H, 15);
+    fillLin(gg, 0, 0, 0, L.H, [[0, CHASSIS_TOP], [1, CHASSIS_BOT]]);
+    gg.begin(); gg.roundRect(0.75, 0.75, L.W - 1.5, L.H - 1.5, 14.5); gg.stroke([1, 1, 1, 0.06], 1.5);
+    // unified matte black rubber plates with subtle inset edge and thin dark seams
     for (const p of L.plates) {
-      gg.begin(); gg.roundRect(p.x - 6, p.y - 6, p.w + 12, p.h + 12, 10); gg.fill(PLATE);
-      gg.begin(); gg.roundRect(p.x - 6, p.y - 6, p.w + 12, p.h + 12, 10); gg.stroke(KEY_EDGE, 2);
+      gg.begin(); gg.roundRect(p.x, p.y, p.w, p.h, 6);
+      fillLin(gg, p.x, p.y, p.x, p.y + p.h, [[0, PLATE_TOP], [1, PLATE_BOT]]);
+      gg.begin(); gg.roundRect(p.x, p.y, p.w, p.h, 6); gg.stroke(PLATE_EDGE, 1.5);
+      gg.begin(); gg.roundRect(p.x + 1, p.y + 1, p.w - 2, p.h - 2, 5); gg.stroke([1, 1, 1, 0.04], 1);
       gg.begin();
-      for (const vx of p.v ?? []) { gg.moveTo(vx, p.y + 10); gg.lineTo(vx, p.y + p.h - 10); }
-      for (const hy of p.h2 ?? []) { gg.moveTo(p.x + 10, hy); gg.lineTo(p.x + p.w - 10, hy); }
-      gg.stroke(DIVIDER, 2);
+      for (const vx of p.v ?? []) { gg.moveTo(vx, p.y + 6); gg.lineTo(vx, p.y + p.h - 6); }
+      for (const hy of p.h2 ?? []) { gg.moveTo(p.x + 6, hy); gg.lineTo(p.x + p.w - 6, hy); }
+      if (p.diagonal) {                                     // octave/page plate: X diagonal seams
+        const m = 6;
+        gg.moveTo(p.x + m, p.y + m); gg.lineTo(p.x + p.w - m, p.y + p.h - m);
+        gg.moveTo(p.x + p.w - m, p.y + m); gg.lineTo(p.x + m, p.y + p.h - m);
+      }
+      gg.stroke(SEAM, 1.8);
     }
+    // recessed screen bezel
+    const sc = L.screen;
+    gg.begin(); gg.roundRect(sc.x - 8, sc.y - 8, sc.w + 16, sc.h + 16, 8);
+    fillLin(gg, sc.x, sc.y - 8, sc.x, sc.y + sc.h + 8, [[0, [0, 0, 0, 0.58]], [0.18, [0, 0, 0, 0.36]], [1, [0, 0, 0, 0.25]]]);
+    gg.begin(); gg.roundRect(sc.x - 8, sc.y - 8, sc.w + 16, sc.h + 16, 8); gg.stroke([1, 1, 1, 0.05], 1.2);
   };
   if (cache) drawCached(g, cache, 'static', '', { x: 0, y: 0, w: L.W, h: L.H }, drawStatic); else drawStatic(g);
   g.begin(); g.rect(L.screen.x, L.screen.y, L.screen.w, L.screen.h); g.fill(SCREEN);
   if (opts.screen && !opts.skip?.has('screen')) opts.screen(g, L.screen);
-  // console: the last events, newest at the bottom, in the empty top-right corner
-  {
-    const P = L.console, lines = (state.log ?? []).slice(-5);
-    const drawCon = gg => {
-      gg.begin(); gg.roundRect(P.x, P.y, P.w, P.h, 6); gg.fill([0.02, 0.02, 0.025, 1]);
-      gg.begin(); gg.roundRect(P.x, P.y, P.w, P.h, 6); gg.stroke(KEY_EDGE, 2);
-      lines.forEach((e, k) => gg.text(e, P.x + 12, P.y + P.h - 14 - (lines.length - 1 - k) * 19, 15, 'left', 'normal', [1, 0.72, 0.32, k === lines.length - 1 ? 1 : 0.45 + 0.1 * k]));
-    };
-    if (cache) drawCached(g, cache, 'console', lines.join('\n'), { x: P.x - 4, y: P.y - 4, w: P.w + 8, h: P.h + 8 }, drawCon, true); else drawCon(g);
-  }
 
   const overlays = [];                       // drawn after every control, so nothing paints over them
   const drawOne = (g, c, pre) => {                // pre: the LED colour when the caller already has it
@@ -225,36 +261,18 @@ function drawFace(g, L, state, palette, now, opts = {}) {
     const col = pre !== undefined ? pre : ledColor(c, led, palette, now, bpm, clockStart, ledBright);
     switch (c.kind) {
       case 'pad': {
-        const r = 6;
-        g.begin(); g.roundRect(c.x + 2, c.y + 6, c.w, c.h, r + 2); g.fill([0, 0, 0, 0.6]);       // raised: shadow on the chassis below
-        if (col) {                                                                               // a lit pad spills light into the gaps around it
-          const hm = Math.max(col[0], col[1], col[2], 1e-3), hI = Math.min(1, Math.sqrt(hm * col[3]));
-          g.begin(); g.roundRect(c.x - 5, c.y - 5, c.w + 10, c.h + 10, r + 5); g.fill([col[0] / hm, col[1] / hm, col[2] / hm, 0.38 * hI]);
-        }
-        g.begin(); g.roundRect(c.x, c.y, c.w, c.h, r);
+        const r = 5;
+        g.begin(); g.roundRect(c.x + 0.5, c.y + 1.5, c.w - 1, c.h, r + 1); g.fill([0, 0, 0, 0.45]);   // thin soft seam beneath pad
         if (col) {
-          // cream silicone with the LED in the middle (Push 3 photo, default melodic layout): a coloured LED washes the
-          // whole pad in its colour; the glow covers most of the pad, piling up to an almost white core. White LEDs read
-          // slightly cool. Built from nested faint rounded rects (v8ui has no working gradient fill). An off pad has no light.
-          const m = Math.max(col[0], col[1], col[2], 1e-3), I = Math.min(1, Math.sqrt(m * col[3]));
-          let t = [col[0] / m, col[1] / m, col[2] / m];
-          const sat = 1 - Math.min(t[0], t[1], t[2]);
-          if (sat < 0.15) t = [0.9, 0.93, 1];                                                    // white LED: cool white
-          g.fill([...PAD_OFF.slice(0, 3), 1]);
-          g.begin(); g.roundRect(c.x, c.y, c.w, c.h, r); g.fill([...t, (0.4 + 0.5 * sat) * I]);   // wash: strong for colours, lighter for white
-          const N = 22, outer = 0.88 + 0.12 * I;                                                   // the glow reaches most of the pad
-          for (let k = 0; k < N; k++) {
-            const f = k / (N - 1), sz = outer * (1 - f) + 0.12 * f;                                 // layer size, outer to core
-            const w0 = c.w * sz, h0 = c.h * sz, wh = (0.35 + 0.6 * f) * I * (1 - 0.5 * sat);        // whiter toward the core; colours stay coloured
-            g.begin(); g.roundRect(cx - w0 / 2, cy - h0 / 2, w0, h0, r + Math.min(w0, h0) * 0.42);
-            g.fill([t[0] + (1 - t[0]) * wh, t[1] + (1 - t[1]) * wh, t[2] + (1 - t[2]) * wh, 0.15 * I + 0.012]);
-          }
-        } else g.fill(down ? [0.9, 0.9, 0.88, 1] : PAD_OFF);
-        // relief, same for lit and unlit pads (never pressed in): a domed top, light from above
-        g.begin(); g.roundRect(c.x + 3, c.y + 2, c.w - 6, c.h * 0.42, r); g.fill([1, 1, 1, 0.1]);                // upper sheen
-        g.begin(); g.roundRect(c.x, c.y + c.h * 0.62, c.w, c.h * 0.38, r); g.fill([0, 0, 0, 0.09]);               // lower half in shade
-        g.begin(); g.moveTo(c.x + r, c.y + c.h - 2); g.lineTo(c.x + c.w - 2, c.y + c.h - 2); g.lineTo(c.x + c.w - 2, c.y + r); g.stroke([0, 0, 0, 0.32], 4);   // bottom-right edge
-        g.begin(); g.moveTo(c.x + 2, c.y + c.h - r); g.lineTo(c.x + 2, c.y + 2); g.lineTo(c.x + c.w - r, c.y + 2); g.stroke([1, 1, 1, 0.55], 3);            // top-left edge
+          const hm = Math.max(col[0], col[1], col[2], 1e-3), hI = Math.min(1, Math.sqrt(hm * col[3]));
+          g.begin(); g.roundRect(c.x - 3, c.y - 3, c.w + 6, c.h + 6, r + 3);
+          g.fill([col[0] / hm, col[1] / hm, col[2] / hm, 0.24 * hI]);
+        }
+        const [pc0, pc1] = padColors(col, down);
+        const rad = Math.hypot(c.w / 2, c.h / 2) * 1.02;
+        g.begin(); g.roundRect(c.x, c.y, c.w, c.h, r);
+        fillRad(g, cx, cy, 14, rad, [[0, pc0], [1, pc1]]);
+        g.begin(); g.roundRect(c.x, c.y, c.w, c.h, r); g.stroke([0, 0, 0, 0.28], 1.2);
         if (down) overlays.push(() => {
           // MPE per note, drawn black on the lit pad: p pressure 0..1 (spot grows), y slide 0..1 (marker line), bend in pad widths (arrow toward the neighbour)
           const P = (state.padPress ?? {})[c.id] ?? { p: 0, y: 0.5, bend: 0 }, INK = [0, 0, 0, 0.85];
@@ -271,25 +289,25 @@ function drawFace(g, L, state, palette, now, opts = {}) {
         break;
       }
       case 'disp': {
-        key(g, c.x, c.y, c.w, c.h, 6);
-        const by = c.bar === 'bottom' ? c.y + c.h - 16 : c.y + 10;
+        key(g, c.x, c.y, c.w, c.h, 5);
+        const by = c.bar === 'bottom' ? c.y + c.h - 12 : c.y + 7;
         const bc = down ? PRESS : col;
-        g.begin(); g.roundRect(c.x + 18, by, c.w - 36, 7, 3); g.fill(bc ? bc : [0.25, 0.25, 0.26, 1]);
-        if (bc) { const col = bc; g.begin(); g.roundRect(c.x + 14, by - 4, c.w - 28, 15, 7); g.fill([col[0], col[1], col[2], 0.25 * col[3]]); }
+        if (bc) { g.begin(); g.roundRect(c.x + 12, by - 3, c.w - 24, 11, 5); g.fill([bc[0], bc[1], bc[2], 0.22 * bc[3]]); }
+        g.begin(); g.roundRect(c.x + 16, by, c.w - 32, 5, 2.5); g.fill(bc ? bc : [0.28, 0.30, 0.34, 1]);
         break;
       }
       case 'scene': {
-        key(g, c.x, c.y, c.w, c.h, 6);
+        key(g, c.x, c.y, c.w, c.h, 5);
         const pc = down ? PRESS : col ?? PRINT_OFF;
         g.text(c.print.text, cx, c.y + 20, 17, 'center', 'normal', pc);
         drawIcon(g, 'play-small', cx, c.y + 48, 18, pc);
         break;
       }
       case 'btn': {
-        if (c.flat) key(g, c.x + 3, c.y + 3, c.w - 6, c.h - 6, 5); else key(g, c.x, c.y, c.w, c.h, 6);
+        if (!c.flat) key(g, c.x, c.y, c.w, c.h, 5);
         const pc = down ? PRESS : col ?? PRINT_OFF;
-        if (col || down) { const k = pc; g.begin(); g.roundRect(c.x + 2, c.y + 2, c.w - 4, c.h - 4, 5); g.fill([k[0], k[1], k[2], 0.12 * k[3]]); }
-        if (state.latched?.has(c.id)) { g.begin(); g.roundRect(c.x + 4, c.y + 4, c.w - 8, c.h - 8, 5); g.stroke(PRESS, 2); }
+        if (down) { g.begin(); g.roundRect(c.x + 2, c.y + 2, c.w - 4, c.h - 4, 4); g.fill([pc[0], pc[1], pc[2], 0.1 * pc[3]]); }
+        if (state.latched?.has(c.id)) { g.begin(); g.roundRect(c.x + 4, c.y + 4, c.w - 8, c.h - 8, 4); g.stroke(PRESS, 2); }
         const left = c.align === 'left', tx = left ? c.x + 16 : cx, al = left ? 'left' : 'center';
         if (c.print.icon && c.print.text) {        // icon above text (Scale, Layout, Octave, Page)
           if (c.print.icon.startsWith('tri-')) {
@@ -305,30 +323,20 @@ function drawFace(g, L, state, palette, now, opts = {}) {
       }
       case 'enc': {
         // state.enc[id] = { angle, arc: {dir, deg, t} }; pressed has `${id}:press` for Volume and Tempo
-        const r = c.w / 2, t = touched.has(c.id), E = (state.enc ?? {})[c.id] ?? {}, pr = pressed.has(`${c.id}:press`);
-        g.begin(); g.circle(cx, cy, r); g.fill(pr ? [0.2, 0.2, 0.21, 1] : ENC);
-        g.begin(); g.circle(cx, cy, r - 3); g.stroke(pr ? [1, 1, 1, 0.95] : t ? [0.9, 0.9, 0.9, 0.9] : ENC_RING, pr ? 5 : 4);
-        g.begin();
-        dents(g, cx, cy, E.angle ?? 0, 16, r * 0.5, r * 0.62);
-        g.stroke(pr ? [0.8, 0.8, 0.8, 0.9] : [0.22, 0.22, 0.23, 1], 2);
-        if (E.arc) turnArc(g, cx, cy, r - 3, E.arc, 16, pr ? 6 : 4, pr ? 18 : 12, now);
+        const r = c.w * 0.47, t = touched.has(c.id), E = (state.enc ?? {})[c.id] ?? {}, pr = pressed.has(`${c.id}:press`);
+        rotaryCap(g, cx, cy, r, t, pr);
+        if (E.arc) turnArc(g, cx, cy, r - 2.5, E.arc, 16, pr ? 6 : 4, pr ? 18 : 12, now);
         if (c.id !== 'volume' && c.id !== 'tempo') break;
         drawIcon(g, 'tri-down', cx, c.y + c.h + 16, pr ? 22 : 18, pr ? [1, 1, 1, 1] : PRINT_OFF);      // the press print under Volume and Tempo
         break;
       }
       case 'jog': {
         // state.jog = { angle (rad, accumulated detents), arc: {dir, deg, t} last turn, press, nudge: 'left'|'right'|null, nudgeT }
-        const r = c.w / 2, t = touched.has(c.id), J = state.jog ?? {}, pressedJ = pressed.has('jog:press');
-        g.begin(); g.circle(cx, cy, r); g.fill(pressedJ ? [0.2, 0.2, 0.21, 1] : ENC);
-        g.begin(); g.circle(cx, cy, r - 4); g.stroke(pressedJ ? [1, 1, 1, 0.95] : t ? [0.9, 0.9, 0.9, 0.9] : ENC_RING, pressedJ ? 7 : 5);
-        if (pressedJ) { g.begin(); g.circle(cx, cy, r - 14); g.fill([1, 1, 1, 0.08]); }
-        // 24 dents that rotate with the accumulated turn
-        g.begin();
-        dents(g, cx, cy, J.angle ?? 0, 24, r * 0.62, r * 0.72);
-        g.stroke(pressedJ ? [0.8, 0.8, 0.8, 0.9] : [0.24, 0.24, 0.25, 1], 3);
-        g.begin(); g.circle(cx, cy, r * 0.78); g.stroke([0.16, 0.16, 0.17, 1], 2);
+        const r = c.w * 0.47, t = touched.has(c.id), J = state.jog ?? {}, pressedJ = pressed.has('jog:press');
+        rotaryCap(g, cx, cy, r, t, pressedJ);
+        if (pressedJ) { g.begin(); g.circle(cx, cy, r - 12); g.fill([1, 1, 1, 0.08]); }
         // arc while turning: from the top, sweeping in the direction of the turn, fading out
-        if (J.arc) turnArc(g, cx, cy, r - 4, J.arc, 24, pressedJ ? 8 : 6, pressedJ ? 26 : 18, now);
+        if (J.arc) turnArc(g, cx, cy, r - 3, J.arc, 24, pressedJ ? 8 : 6, pressedJ ? 26 : 18, now);
         // printed arrows: nudge left / right beside the wheel, press below; they light while active
         const nf = J.nudge && now - (J.nudgeT ?? 0) < 250 ? 1 : 0;
         drawIcon(g, 'tri-left', c.x - 18, cy, J.nudge === 'left' && nf ? 24 : 16, J.nudge === 'left' && nf ? [1, 1, 1, 1] : PRINT_OFF);
@@ -338,34 +346,37 @@ function drawFace(g, L, state, palette, now, opts = {}) {
       }
       case 'dpad': {
         const m = c.midi, dirs = { up: [cx, c.y + 32, 'tri-up', m.up], down: [cx, c.y + c.h - 32, 'tri-down', m.down], left: [c.x + 34, cy, 'tri-left', m.left], right: [c.x + c.w - 34, cy, 'tri-right', m.right] };
-        key(g, c.x + 3, c.y + 3, c.w - 6, c.h - 6, 8);
         for (const [k, [ix, iy, ic, cc]] of Object.entries(dirs)) {
           if (pressed.has(`dpad:${k}`)) { drawIcon(g, ic, ix, iy, 30, PRESS); continue; }
           const dcol = ledColor({ led: 'white' }, leds.get(`cc${cc}`), palette, now, bpm, clockStart, ledBright);
           drawIcon(g, ic, ix, iy, 24, dcol ?? PRINT_OFF);
         }
-        g.begin(); g.roundRect(cx - 34, cy - 34, 68, 68, 6); g.stroke(pressed.has('dpad:center') ? PRESS : touched.has('dpad') ? [0.9, 0.9, 0.9, 0.9] : [0.3, 0.3, 0.31, 1], pressed.has('dpad:center') ? 4 : 2);
+        g.begin(); g.roundRect(cx - 34, cy - 34, 68, 68, 6); g.stroke(pressed.has('dpad:center') ? PRESS : touched.has('dpad') ? [0.9, 0.9, 0.9, 0.9] : SEAM, pressed.has('dpad:center') ? 4 : 1.8);
         drawIcon(g, 'dot', cx, cy, 10, ledColor({ led: 'white' }, leds.get(`cc${m.center}`), palette, now, bpm, clockStart, ledBright) ?? PRINT_OFF);
         break;
       }
       case 'strip': {
         const t = touched.has('strip');
-        g.begin(); g.roundRect(c.x, c.y, c.w, c.h, 10); g.fill(ENC);
-        g.begin(); g.roundRect(c.x + 36, c.y + 14, c.w - 72, c.h - 28, 6); g.fill([0.06, 0.06, 0.065, 1]);
+        g.begin(); g.roundRect(c.x, c.y, c.w, c.h, 8);
+        fillLin(g, c.x, c.y, c.x, c.y + c.h, [[0, hex('#24272f')], [1, hex('#1d2027')]]);
+        g.begin(); g.roundRect(c.x, c.y, c.w, c.h, 8); g.stroke(PLATE_EDGE, 1.5);
+        const ledX = c.x + c.w - 22, ledW = 7;                                         // strip LEDs on the right side
+        g.begin(); g.roundRect(ledX, c.y + 18, ledW, c.h - 36, 3); g.fill(SEAM);
         if (state.stripLeds) {                                                         // Live's own strip LEDs (sysex 19), index 0 at the bottom
-          const n = 31, step = (c.h - 28) / n;
+          const n = 31, step = (c.h - 36) / n;
           state.stripLeds.forEach((lv, i) => {
             if (!lv) return;
-            g.begin(); g.roundRect(c.x + 42, c.y + c.h - 14 - (i + 1) * step + 2, c.w - 84, step - 4, 2); g.fill([1, 1, 1, lv / 7 * ledBright]);
+            g.begin(); g.roundRect(ledX, c.y + c.h - 18 - (i + 1) * step + 3, ledW, step - 6, 3);
+            g.fill([1, 1, 1, lv / 7 * ledBright]);
           });
         }
-        const pos = state.strip ?? 0.5, py = c.y + c.h - 14 - pos * (c.h - 28);          // 0 bottom .. 1 top
-        if (t) { g.begin(); g.roundRect(c.x + 40, Math.min(py, cy), c.w - 80, Math.abs(py - cy) + 1, 3); g.fill([1, 1, 1, 0.25]); }  // lit span from centre to the finger
-        g.begin(); g.circle(cx, py, t ? 7 : 5); g.fill(t ? [1, 1, 1, 1] : [0.8, 0.8, 0.8, 0.7]);
+        const pos = state.strip ?? 0.5, py = c.y + c.h - 18 - pos * (c.h - 36);          // 0 bottom .. 1 top
+        if (t) { g.begin(); g.roundRect(ledX, Math.min(py, cy), ledW, Math.abs(py - cy) + 1, 3); g.fill([1, 1, 1, 0.25]); }  // lit span from centre to the finger
+        g.begin(); g.circle(ledX + ledW / 2, py, t ? 8 : 6); g.fill(t ? [1, 1, 1, 1] : [0.8, 0.82, 0.86, 0.65]);
         break;
       }
     }
-  
+
   };
   // colour channels keep their 8 bits (LED colours are dim: at 24 steps different hues shared an image); the level, which animates, keeps 24 steps
   const q = k => k ? `${Math.round(k[0] * 255)},${Math.round(k[1] * 255)},${Math.round(k[2] * 255)},${Math.round(k[3] * 24)}` : '-';
@@ -377,9 +388,9 @@ function drawFace(g, L, state, palette, now, opts = {}) {
       case 'disp': case 'scene': return `${down}|${q(col)}`;
       case 'btn': return `${down}|${q(col)}|${state.latched?.has(c.id) ? 1 : 0}`;
       case 'enc': { const E = (state.enc ?? {})[c.id] ?? {}; if (E.arc && now - E.arc.t < 500) return null;
-        return `${touched.has(c.id) ? 1 : 0}|${pressed.has(`${c.id}:press`) ? 1 : 0}|${((E.angle ?? 0) % (Math.PI / 8)).toFixed(2)}`; }
+        return `${touched.has(c.id) ? 1 : 0}|${pressed.has(`${c.id}:press`) ? 1 : 0}`; }
       case 'jog': { const J = state.jog ?? {}; if ((J.arc && now - J.arc.t < 500) || (J.nudge && now - (J.nudgeT ?? 0) < 250)) return null;
-        return `${touched.has(c.id) ? 1 : 0}|${pressed.has('jog:press') ? 1 : 0}|${((J.angle ?? 0) % (Math.PI / 12)).toFixed(2)}`; }
+        return `${touched.has(c.id) ? 1 : 0}|${pressed.has('jog:press') ? 1 : 0}`; }
       case 'dpad': return DPAD.map(k => pressed.has(`dpad:${k}`) ? 1 : 0).join('') + (touched.has('dpad') ? 1 : 0) +
         DPAD.map(k => q(ledColor({ led: 'white' }, leds.get(`cc${c.midi[k]}`), palette, now, bpm, clockStart, ledBright))).join('|');
       default: return null;                                                // strip: drawn live

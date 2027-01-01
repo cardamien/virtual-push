@@ -88,7 +88,7 @@ const LAYOUT = (() => {
     { x: 40, y: 592, w: 296, h: 64, v: [114, 188, 262] },
     { x: 40, y: 817, w: 142, h: 205, h2: [907, 967] }, { x: 40, y: 1093, w: 142, h: 113, h2: [1149] }, { x: 40, y: 1270, w: 142, h: 218, h2: [1330, 1408] }, { x: 40, y: 1500, w: 142, h: 100 },
     { x: 1757, y: 817, w: 201, h: 153, v: [1857], h2: [900] }, { x: 1757, y: 1040, w: 201, h: 100, v: [1857] }, { x: 1757, y: 1155, w: 201, h: 156, v: [1857], h2: [1233] },
-    { x: 1757, y: 1330, w: 201, h: 200 }, { x: 1757, y: 1550, w: 201, h: 50, v: [1857] },
+    { x: 1757, y: 1330, w: 201, h: 200, diagonal: true }, { x: 1757, y: 1550, w: 201, h: 50, v: [1857] },
     { x: 1757, y: 592, w: 203, h: 203 },
   ];
   // buttons that sit on a plate are drawn flat (the plate is the key); the rest are separate keys
@@ -103,8 +103,7 @@ const LAYOUT = (() => {
   }
   const dpad = c.find(o => o.id === 'dpad');
   for (const k of ['up', 'down', 'left', 'right', 'center']) byMidi[`cc${dpad.midi[k]}`] = dpad;
-  const console_ = { x: 1652, y: 62, w: 306, h: 110 };
   const byId = Object.fromEntries(c.map(o => [o.id, o]));
-  return { W, H, controls: c, screen, plates, byMidi, byId, console: console_ };
+  return { W, H, controls: c, screen, plates, byMidi, byId };
 })();
 if (typeof exports !== 'undefined') exports.LAYOUT = LAYOUT;

@@ -16,7 +16,14 @@
     strip: 0.5, jog: { angle: 0, arc: null, nudge: null, nudgeT: 0 }, enc: {}, padPress: {}, log: [] };
   let mpe = params.get('mpe') === '1' ? 1 : 0;
   const now = () => Date.now();
-  const log = t => { state.log.push(t); if (state.log.length > 50) state.log.shift(); };
+  const events = document.getElementById('events');
+  const latest = document.getElementById('latest'), previous = document.getElementById('previous');
+  const log = t => {
+    state.log.push(t);
+    if (state.log.length > 50) state.log.shift();
+    latest.textContent = t;
+    previous.textContent = state.log.slice(-5, -1).reverse().map(entry => '  ·  ' + entry).join('');
+  };
 
   // --- connection to pushbridge
   const status = document.getElementById('status');
@@ -70,7 +77,25 @@
     circle(cx, cy, r) { this.c.moveTo(cx + r, cy); this.c.arc(cx, cy, r, 0, Math.PI * 2); }
     css(k) { return `rgba(${Math.round(k[0] * 255)},${Math.round(k[1] * 255)},${Math.round(k[2] * 255)},${k[3]})`; }
     fill(k) { this.c.fillStyle = this.css(k); this.c.fill(); }
+    linearFill(x0, y0, x1, y1, stops) {
+      const c = this.c;
+      const gr = c.createLinearGradient(x0, y0, x1, y1);
+      for (const [off, k] of stops) gr.addColorStop(off, this.css(k));
+      c.fillStyle = gr; c.fill();
+    }
+    radialFill(cx, cy, r0, r1, stops) {
+      const c = this.c;
+      const gr = c.createRadialGradient(cx, cy, r0, cx, cy, r1);
+      for (const [off, k] of stops) gr.addColorStop(off, this.css(k));
+      c.fillStyle = gr; c.fill();
+    }
     stroke(k, w) { const c = this.c; c.strokeStyle = this.css(k); c.lineWidth = w; c.lineCap = 'round'; c.lineJoin = 'round'; c.stroke(); }
+    linearStroke(x0, y0, x1, y1, stops, w) {
+      const c = this.c;
+      const gr = c.createLinearGradient(x0, y0, x1, y1);
+      for (const [off, k] of stops) gr.addColorStop(off, this.css(k));
+      c.strokeStyle = gr; c.lineWidth = w; c.lineCap = 'round'; c.lineJoin = 'round'; c.stroke();
+    }
     text(s, x, y, size, align, weight, k) {
       const c = this.c; c.font = `${weight === 'bold' ? 'bold' : 'normal'} ${size}px 'Helvetica Neue', Helvetica, Arial, sans-serif`;
       c.textAlign = align; c.textBaseline = 'middle'; c.fillStyle = this.css(k); c.fillText(s, x, y);
@@ -79,7 +104,7 @@
   const g = new CanvasG(ctx);
   function fit() {                                        // the face fills the window, aspect kept, at the screen's pixel density
     const bar = document.getElementById('bar').offsetHeight;
-    const aw = window.innerWidth, ah = window.innerHeight - bar, ar = L.W / L.H;
+    const aw = window.innerWidth, ah = Math.max(1, window.innerHeight - bar - events.offsetHeight), ar = L.W / L.H;
     const w = Math.min(aw, ah * ar), h = w / ar, dpr = window.devicePixelRatio || 1;
     cv.style.width = `${w}px`; cv.style.height = `${h}px`;
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);

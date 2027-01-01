@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0 (2027-01-01)
+
+A redesigned browser face and a fix for light updates. Tested with Live 13 Beta and Chrome on an Apple silicon Mac. Rebuild with `./build.sh`, restart with `./run.sh` and refresh any open Virtual Push tab.
+
+Changed (face):
+
+- The face now looks closer to Push 3 Standalone. It has matte controls, softer pad lighting, a recessed screen and touch strip lights along the right edge.
+- The event log sits below the controller. It shows the latest input first and keeps up to four previous events visible.
+- The control layout, MIDI assignments and gestures stay the same.
+
+Fixed (face):
+
+- Chrome no longer requests a missing tab icon. The connected browser check now completes without a 404 response.
+
+Fixed (bridge):
+
+- A light that changes while the lights are being resent now always ends on its new state. Before, a page or script asking for the lights at the moment Live changed one could receive the old state last, and showed that light wrong until Live changed it again. The resend regression test checks that the latest value arrives last when both updates overlap.
+
 ## 0.2.5 (2026-12-16)
 
 Documentation only: no code changed, so no rebuild is needed. Tested with the current Ableton Live 13 Beta on an Apple silicon Mac, without a real Push attached.

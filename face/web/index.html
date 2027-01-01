@@ -4,14 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Virtual Push 3</title>
+<link rel="icon" href="data:,">
 <style>
   :root { --bg: #0d0d0e; --fg: #d9d6cf; --mute: #8a877f; --ok: #5ad28f; --wait: #e0a050; color-scheme: dark; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.3 -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif; overflow: hidden; }
-  #bar { display: flex; gap: 18px; align-items: center; padding: 6px 14px; color: var(--mute); user-select: none; }
+  #bar { display: flex; gap: 18px; align-items: center; padding: 6px 14px; color: var(--mute); user-select: none; white-space: nowrap; }
+  #status { overflow: hidden; text-overflow: ellipsis; }
   #bar b { color: var(--fg); font-weight: 600; }
   #status.ok::before, #status.wait::before { content: '●'; margin-right: 6px; }
   #status.ok::before { color: var(--ok); } #status.wait::before { color: var(--wait); }
-  #bar label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  #bar label { display: flex; gap: 6px; align-items: center; cursor: pointer; flex-shrink: 0; }
+  #events { display: block; padding: 0 14px; line-height: 30px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--mute); font-family: ui-monospace, monospace; font-size: 12px; }
+  #events b { color: var(--fg); font-weight: normal; }
+  @media (max-width: 930px) { #bar span:last-child { display: none; } }
+  @media (max-width: 620px) { #bar { gap: 8px; padding: 6px; } #bar b { display: none; } #status { flex: 1; } }
   #face { display: block; margin: 0 auto; touch-action: none; }
 </style>
 </head>
@@ -23,6 +29,7 @@
   <span>Arrow keys while a pad is held: pressure. Shift-click Shift: latch.</span>
 </div>
 <canvas id="face" aria-label="Virtual Push 3 face"></canvas>
+<div id="events" aria-label="Recent events"><b id="latest">Waiting for input</b><span id="previous"></span></div>
 <script src="/icons.js"></script>
 <script src="/layout.js"></script>
 <script src="/palette.js"></script>

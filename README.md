@@ -1,12 +1,14 @@
 # virtual-push
 
+**0.3.0** · [Release notes](CHANGELOG.md). After updating, rebuild with `./build.sh`, run `./run.sh` and refresh the browser tab.
+
 A virtual Push 3 for Ableton Live 13 Beta on macOS. Live sees a Push 3 and sends it the set, the screen and the lights; a browser page draws the Push and sends back what you press, with no hardware connected. Scripts can press controls and read the screen over UDP and a file.
 
 Not affiliated with or endorsed by Ableton. See [Legal](#legal).
 
-![The virtual Push 3 in a browser: Wavetable on the screen, the playing clip on the pads](media/virtual-push.png)
+![The virtual Push 3 in a browser: Wavetable on the screen, the playing clip on the pads](media/standalone-face.png)
 
-The face while a Wavetable clip plays. The screen is Live's own Push screen; the pads show the clip. Everything here comes from Live.
+The updated browser face with a saved Wavetable screen from Live and simulated pad and button lights.
 
 ![Wavetable's Position, Frequency and Resonance moving on the Push screen while the clip plays](media/wavetable-demo.gif)
 

@@ -204,15 +204,29 @@ enum PushResponder {
 }
 
 // The last state of every light, so a face that (re)loads can ask for it with /resend. Written on the MIDI thread,
-// read by the UDP and web threads.
+// read by the UDP and web threads. A light must be remembered before it is passed on: a resend at the same moment then
+// either has the new state or sees, after sending the old one, that it changed (resend below).
 final class LEDStore: @unchecked Sendable {                          // states is only touched under lock
     private let lock = NSLock()
-    private var states: [String: (Int, [UInt8])] = [:]
+    private var states: [String: (port: Int, m: [UInt8], change: Int)] = [:], changes = 0
     func remember(_ port: Int, _ m: [UInt8]) {
         guard let k = Self.key(port, m) else { return }
-        lock.lock(); states[k] = (port, m); lock.unlock()
+        lock.lock(); changes += 1; states[k] = (port, m, changes); lock.unlock()
     }
-    func all() -> [(Int, [UInt8])] { lock.lock(); defer { lock.unlock() }; return Array(states.values) }
+    // Sends the state of every light and returns how many there are. A light that changed while its state was being sent
+    // is sent again, so the last state sent is never an old one. Nothing is sent under the lock: Live's messages do not wait.
+    func resend(_ send: (Int, [UInt8]) -> Void) -> Int {
+        lock.lock(); let keys = Array(states.keys); lock.unlock()
+        for k in keys {
+            var sent = 0
+            while true {
+                lock.lock(); let s = states[k]!; lock.unlock()        // a light is never removed
+                if s.change == sent { break }
+                send(s.port, s.m); sent = s.change
+            }
+        }
+        return keys.count
+    }
     // the slot a message fills, or nil when it is not about a light: note and cc (on, off, value), and the light-related
     // sysex: 3B (one LED in any RGB, same key as that LED's note/cc so the latest wins), 03 (palette entry),
     // 06 (LED brightness), 08 (display brightness), 19 (touch strip LEDs)
@@ -309,15 +323,15 @@ for (port, e) in entities.enumerated() {
     }
     write("created \(name)")
 }
-// one message from Live: answer it as the hardware would, or pass it to scripts and pages and remember its light
+// one message from Live: answer it as the hardware would, or remember its light and pass it to scripts and pages
 func deliver(_ port: Int, _ e: String, _ m: [UInt8]) {
     if let (reply, note) = PushResponder.answer(m, on: e, answer3A38: answer3A38) {
         midiOut(port, reply); write("\(Date().timeIntervalSince1970) \(note)"); return
     }
+    leds.remember(port, m)                                            // before it is sent: see LEDStore
     sendMax(OSC.inMessage(port, m))
     web.broadcast(inJSON(port, m))
     write("\(Date().timeIntervalSince1970) IN \(e): " + hex(m))
-    leds.remember(port, m)
 }
 @Sendable func midiOut(_ port: Int, _ bytes: [UInt8]) {
     guard port >= 0, port < sources.count, !bytes.isEmpty else { return }
@@ -353,8 +367,8 @@ Thread {
         if addr == "/midi" { faceOut(0, bytes, "Max") }
         else if addr == "/midi2" { faceOut(1, bytes, "Max") }
         else if addr == "/resend" {
-            let states = leds.all(); for (p, m) in states { sendMax(OSC.inMessage(p, m)) }
-            write("\(Date().timeIntervalSince1970) resent \(states.count) light states")
+            let n = leds.resend { p, m in sendMax(OSC.inMessage(p, m)) }
+            write("\(Date().timeIntervalSince1970) resent \(n) light states")
         }
     }
 }.start()
@@ -481,8 +495,8 @@ final class Web: @unchecked Sendable {                               // its stat
                 if let b = o["midi2"] as? [Int] { let m = b.map { UInt8(truncatingIfNeeded: $0) }; faceOut(1, m, "web"); track(id, 1, m) }
                 if let st = o["stats"], let j = try? JSONSerialization.data(withJSONObject: st) { write("\(Date().timeIntervalSince1970) web stats " + String(decoding: j, as: UTF8.self)) }
                 if o["resend"] != nil {
-                    let states = leds.all(); for (p, m) in states { send(c, inJSON(p, m)) }
-                    write("\(Date().timeIntervalSince1970) resent \(states.count) light states (web)")
+                    let n = leds.resend { p, m in send(c, inJSON(p, m)) }
+                    write("\(Date().timeIntervalSince1970) resent \(n) light states (web)")
                 }
             }
             if err == nil { receive(c) } else { c.cancel() }

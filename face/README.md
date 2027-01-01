@@ -12,7 +12,7 @@ It is a web page (`web/index.html` and `web/face.js`), served by `pushbridge` at
 - Display buttons (above and below the screen) show a coloured LED bar.
 - Every other button has its printed name or symbol, and that print is what lights up: white, or a colour for Play, Record, Automate, Mute, Solo, Stop Clip and the scene buttons. Live's blinking and pulsing are reproduced at Live's tempo.
 - Pressing a button lights its print bright white for as long as you hold it, then Live's own light state takes over. Buttons never move, as on the hardware: a latching function (Metronome, Automate, Note, Scale...) stays lit after you let go because Live keeps it lit; a momentary one (Shift, Delete, Undo...) goes dark when you release it.
-- The small dark panel top right is a console: the last five things that happened (pressed, released, touched, turned, nudged, pad velocity, slide, bend, pressure), newest at the bottom and brightest.
+- The event strip below the face shows the latest input first, followed by up to four previous events. Narrow windows truncate older events.
 - The screen in the middle is Live's real Push screen, 960 x 160, dimmed by Live's display brightness (sysex `08`).
 - The touch strip shows Live's own 31 strip LEDs (sysex `19`), plus the face's position dot while you touch it.
 
@@ -24,13 +24,13 @@ It is a web page (`web/index.html` and `web/face.js`), served by `pushbridge` at
 | Shift, Select | click while holding the computer's Shift key; click again to let go | press, held until the next click; a ring marks the held button. One pointer can then hold Shift or Select and press a pad (Select plus a clip pad selects the clip without launching it). A dropped connection lets go |
 | Pad | click; height of the click sets velocity (bottom soft, top hard) | note on its own MPE channel |
 | Pad, while held | drag up or down | slide (per-note CC 74), shown by a marker line; sent only with MPE on |
-| Pad, while held | drag sideways, across neighbouring pads | pitch bend, an arrow grows from the pad centre in the bend direction; the console shows semitones |
+| Pad, while held | drag sideways, across neighbouring pads | pitch bend, an arrow grows from the pad centre in the bend direction; the event strip shows semitones |
 | Pad, while held | press the up or down arrow key | pressure rises or falls (per-note pressure), the spot grows or shrinks; works together with slide and bend |
 | Encoder | rest the pointer on it for a moment | touch (a thin ring appears); moving away releases the touch |
-| Encoder | press on the rim and drag around it, press in the middle and drag up or down, or scroll | relative steps; an arc with an arrowhead shows the direction, the dents rotate. The turn mode is chosen at the press |
+| Encoder | press on the rim and drag around it, press in the middle and drag up or down, or scroll | relative steps; an arc with an arrowhead shows the direction. The turn mode is chosen at the press |
 | Volume, Tempo | click the centre | press; the knob and its down-arrow print light. In Live each press moves to the knob's next page (Volume: Main Output, Headphone Output, Main Volume, Preview and Cue; Tempo: Tempo, Swing Amount, Global Groove Amount) |
 | Volume, Tempo | hold the centre and drag around | press and turn, both shown at once |
-| Jog wheel | drag around it or scroll | turn; arc, arrowhead and rotating dents |
+| Jog wheel | drag around it or scroll | turn with a directional arc and arrowhead |
 | Jog wheel | click the centre | press; the wheel and the down-arrow print light |
 | Jog wheel | hold the centre and drag around | press and turn |
 | Jog wheel | click the small arrow left or right of it | nudge; the arrow lights up large |
@@ -44,11 +44,11 @@ It is a web page (`web/index.html` and `web/face.js`), served by `pushbridge` at
 - Slide and per-pad bend are sent only with MPE on. With MPE off, channel 1 is the Push's control channel (CC 74 there is encoder 4, pitch bend is the touch strip), so the face sends no per-pad expression. The Rhythm Generator sliders and the XYZ pad react to slide and bend, so they need MPE on; with it off they show nothing (whether the real Push sends pad position without MPE is unknown).
 - Dragging from one pad onto the next keeps the first pad held and turns the motion into slide and bend; it never presses the pad under the pointer. One pointer means one pad at a time, so chords cannot be played.
 - The mouse wheel over the face turns encoders one step per wheel event.
-- The face is one size, about 1000 pixels wide; it can be shown at half size but the console text becomes small.
+- The face fits the available window while keeping the hardware proportions. Small windows also shrink the printed labels.
 
 ## Speed
 
-The page caches its drawing as images: the chassis, plates and console once, and each pad, button, encoder, jog wheel and arrow pad per look (colour, pressed, touched), redrawn live only while it animates (a turn arc, a nudge, a pressed pad, the touch strip). `window.vpush` in the browser console gives the state, the stats and the image cache.
+The page caches its drawing as images: the chassis and plates once, and each pad, button, encoder, jog wheel and arrow pad per look (colour, pressed, touched), redrawn live only while it animates (a turn arc, a nudge, a pressed pad, the touch strip). `window.vpush` in the browser console gives the state, the stats and the image cache.
 
 ## Files
 
